@@ -2,10 +2,11 @@
 
 **A command-line workspace for Claude Code, that makes life easier!**
 
-Start with `scc`, keep working in Claude's native terminal, and manage the surrounding
-workflow without leaving the conversation. SuperClaudeCode adds session switching,
-native auto-mode controls, GitHub connectivity, reusable configurations, and repeatable
+SuperClaudeCode adds session switching, native auto-mode controls, GitHub connectivity, reusable configurations, and repeatable
 task execution. It uses your installed Claude Code and existing sign-in.
+
+Start with `scc`, keep working in Claude's native terminal, and manage the surrounding
+workflow without leaving the conversation. 
 
 ```text
              ___________________
