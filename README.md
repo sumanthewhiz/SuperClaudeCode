@@ -1,6 +1,6 @@
 # SuperClaudeCode
 
-**A command-line workspace for Claude Code, by Suman.**
+**A command-line workspace for Claude Code, that makes life easier!**
 
 Start with `scc`, keep working in Claude's native terminal, and manage the surrounding
 workflow without leaving the conversation. SuperClaudeCode adds session switching,
