@@ -1,0 +1,13 @@
+{
+  "name": "Basic response checks",
+  "cases": [
+    {
+      "id": "ready",
+      "prompt": "Reply with exactly READY. Do not use tools.",
+      "expect": {
+        "equals": "READY",
+        "notContains": ["ERROR"]
+      }
+    }
+  ]
+}

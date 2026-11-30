@@ -1,0 +1,8 @@
+{
+  "name": "scc",
+  "version": "0.2.0",
+  "description": "SuperClaudeCode in-session workspace, profile, session, agent and automation management.",
+  "author": {
+    "name": "SuperClaudeCode contributors"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "name": "superclaude-code",
+  "version": "0.2.0",
+  "description": "An integrated Claude Code workspace with in-session management, reusable agents, automation and evaluations.",
+  "author": "Suman",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "superclaude": "dist/cli.js",
+    "scc": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "plugins",
+    "native",
+    "examples",
+    "superclaude.ps1",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build.mjs",
+    "start": "node dist/cli.js",
+    "dev": "npm run build && node dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test scripts plugins",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run build && node scripts/test.mjs",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
+    "smoke": "node scripts/smoke.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "smoke:terminal": "node scripts/smoke-terminal.mjs",
+    "package:check": "node scripts/check-package.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^7.8.4",
+    "@modelcontextprotocol/sdk": "^1.24.0",
+    "commander": "^14.0.2",
+    "picocolors": "^1.1.1",
+    "proper-lockfile": "^4.1.2",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/proper-lockfile": "^4.1.4",
+    "eslint": "^9.39.1",
+    "esbuild": "^0.25.12",
+    "prettier": "^3.7.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.48.0"
+  }
+}

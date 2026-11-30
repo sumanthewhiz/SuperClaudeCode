@@ -1,0 +1,2 @@
+{"id":"ready","prompt":"Reply with exactly READY. Do not use tools."}
+{"id":"done","prompt":"Reply with exactly DONE. Do not use tools."}
