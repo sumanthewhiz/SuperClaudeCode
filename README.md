@@ -537,6 +537,9 @@ copyright 2026 Suman. Dependency licenses remain in effect for their respective 
 
 ## Development and verification
 
+See [Architecture](ARCHITECTURE.md) for component boundaries, data ownership and
+flow diagrams covering launch, session control, updates, installation and automation.
+
 From the source checkout:
 
 ```powershell

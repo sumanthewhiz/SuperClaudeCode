@@ -39,6 +39,7 @@ const required = [
   'superclaude.ps1',
   'install.ps1',
   'README.md',
+  'ARCHITECTURE.md',
   'LICENSE',
   'THIRD_PARTY_NOTICES.md',
   'dist/THIRD_PARTY_LICENSES.txt',
@@ -67,7 +68,7 @@ for (let index = 2; index < process.argv.length; index++) {
 for (const item of archive.files) {
   assert.match(
     item.path,
-    /^(dist\/|native\/TerminalHost\.cs$|plugins\/superclaude\/|examples\/|README\.md$|LICENSE$|THIRD_PARTY_NOTICES\.md$|package\.json$|superclaude\.ps1$|install\.ps1$)/,
+    /^(dist\/|native\/TerminalHost\.cs$|plugins\/superclaude\/|examples\/|README\.md$|ARCHITECTURE\.md$|LICENSE$|THIRD_PARTY_NOTICES\.md$|package\.json$|superclaude\.ps1$|install\.ps1$)/,
     `Unexpected package file: ${item.path}`,
   );
   assert.ok(
