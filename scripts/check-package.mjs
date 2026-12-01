@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const metadata = JSON.parse(await readFile(path.join(project, 'package.json'), 'utf8'));
 assert.equal(metadata.name, 'superclaude-code');
+assert.equal(metadata.license, 'MIT');
 assert.deepEqual(Object.keys(metadata.bin).sort(), ['scc', 'superclaude']);
 const npm =
   process.env.npm_execpath ||
@@ -22,8 +23,20 @@ const required = [
   'dist/bridge.js',
   'plugins/superclaude/.claude-plugin/plugin.json',
   'plugins/superclaude/scripts/control.cjs',
+  'plugins/superclaude/scripts/local-command.cjs',
+  'plugins/superclaude/scripts/update-engine.cjs',
+  'plugins/superclaude/hooks/hooks.json',
+  'plugins/superclaude/hooks/commands.js',
+  'plugins/superclaude/commands/resume.md',
+  'plugins/superclaude/commands/auto.md',
+  'plugins/superclaude/commands/update.md',
+  'plugins/superclaude/commands/restart.md',
+  'dist/local-commands.js',
+  'dist/engine-update.js',
   'superclaude.ps1',
+  'install.ps1',
   'README.md',
+  'LICENSE',
   'THIRD_PARTY_NOTICES.md',
   'dist/THIRD_PARTY_LICENSES.txt',
 ];
@@ -51,11 +64,13 @@ for (let index = 2; index < process.argv.length; index++) {
 for (const item of archive.files) {
   assert.match(
     item.path,
-    /^(dist\/|native\/TerminalHost\.cs$|plugins\/superclaude\/|examples\/|README\.md$|THIRD_PARTY_NOTICES\.md$|package\.json$|superclaude\.ps1$)/,
+    /^(dist\/|native\/TerminalHost\.cs$|plugins\/superclaude\/|examples\/|README\.md$|LICENSE$|THIRD_PARTY_NOTICES\.md$|package\.json$|superclaude\.ps1$|install\.ps1$)/,
     `Unexpected package file: ${item.path}`,
   );
   assert.ok(
-    !/(^|\/)(node_modules|test|coverage|runtime|sessions|jobs|\.env)(\/|$)/.test(item.path),
+    !/(^|\/)(node_modules|test|coverage|runtime|sessions|jobs|\.env)(\/|$)/.test(item.path) &&
+      !item.path.includes('/.claude-plugin/types/') &&
+      !item.path.endsWith('/tsconfig.json'),
     `Private/development path packaged: ${item.path}`,
   );
   const content = await readFile(path.join(project, ...item.path.split('/')), 'utf8');

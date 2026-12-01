@@ -6,6 +6,7 @@ export type InputEvent =
   | { type: 'preview'; text?: string; cursor?: number };
 
 export class InputRouter {
+  constructor(private readonly interceptLocalCommands = true) {}
   private line = '';
   private cursor = 0;
   private known = true;
@@ -145,7 +146,8 @@ export class InputRouter {
       return;
     }
     if (value.length === 1 && value >= ' ' && value <= '~' && this.line.length < 4096) {
-      if (this.known && !this.line && value === '/') this.local = true;
+      if (this.interceptLocalCommands && this.known && !this.line && value === '/')
+        this.local = true;
       this.insert(value);
       if (this.local) {
         if (!this.candidate()) this.releaseLocal();
@@ -171,6 +173,7 @@ export class InputRouter {
           const text = this.paste.slice(0, -6);
           const combined = this.line.slice(0, this.cursor) + text + this.line.slice(this.cursor);
           if (
+            this.interceptLocalCommands &&
             (this.local || (this.known && !this.line)) &&
             !/[^\x20-\x7e]/.test(text) &&
             /^\/scc(?:\s|$)/i.test(combined)

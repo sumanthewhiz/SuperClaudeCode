@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import { messageOf } from './errors.js';
 import { inspectPlugin } from './manager.js';
 import { bundledPluginPath, readableFile } from './paths.js';
-import { capture, resolveClaude } from './process.js';
+import { capture, minimumClaudeVersion, resolveClaude, supportsLocalCommands } from './process.js';
 import type { ConfigStore } from './storage.js';
 
 export interface Check {
@@ -29,8 +29,8 @@ export async function doctor(store: ConfigStore): Promise<Check[]> {
     ]);
     checks.push({
       name: 'Claude Code',
-      status: version.code === 0 ? 'ok' : 'error',
-      detail: `${version.stdout.trim()} (${target.source})`,
+      status: version.code === 0 && supportsLocalCommands(version.stdout) ? 'ok' : 'error',
+      detail: `${version.stdout.trim()} (${target.source}); local commands require ${minimumClaudeVersion}+.`,
     });
     let loggedIn = false;
     let method = 'unknown';

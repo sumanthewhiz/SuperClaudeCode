@@ -1,7 +1,8 @@
 ---
 description: List SuperClaudeCode session history in the current conversation.
+disable-model-invocation: true
 ---
 
-Call `scc_list` with kind `sessions` and show recent names, short IDs, workspaces and
-statuses. Explain that `scc --resume ID` resumes one through the same CLI.
-Do not read native conversation files.
+This local command lists sessions without a model turn. If this text reaches
+Claude, report that the local handler requires Claude Code 2.1.326 or later with
+mods enabled, then stop. Do not execute a substitute tool or invent results.

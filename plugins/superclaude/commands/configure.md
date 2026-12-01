@@ -1,14 +1,10 @@
 ---
-description: Save an explicitly requested SuperClaudeCode configuration change.
-argument-hint: requested change
+description: Run exact SuperClaudeCode configuration arguments locally (no model).
+argument-hint: 'profile|workspace|agent|mcp|plugin|config ...'
+disable-model-invocation: true
 ---
 
-Requested change: $ARGUMENTS
-
-Use `scc_status` or `scc_list` to resolve the existing configuration when necessary.
-If the requested change is clear, call `scc_configure` with the matching typed action.
-Do not invent paths, server commands, credentials, profiles or agent instructions.
-If required input is missing, ask for that input rather than making an unrelated change.
-
-After success, explain exactly what was saved and that it applies to subsequent sessions.
-Do not claim to have changed the active session's tools, permissions or working directory.
+This local command parses exact CLI arguments without a model turn, for example
+`/scc:configure profile create review --from plan`. If this text reaches Claude,
+report that the local handler requires Claude Code 2.1.326 or later with mods
+enabled, then stop. Do not interpret natural language or call a substitute tool.

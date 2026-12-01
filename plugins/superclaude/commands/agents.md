@@ -1,6 +1,8 @@
 ---
 description: List reusable SuperClaudeCode agents.
+disable-model-invocation: true
 ---
 
-Call `scc_list` with kind `agents`. Show descriptions and selected tools/models.
-Explain that `scc --agent NAME` selects an agent for a subsequent session.
+This local command lists agents without a model turn. If this text reaches
+Claude, report that the local handler requires Claude Code 2.1.326 or later with
+mods enabled, then stop. Do not execute a substitute tool or invent results.

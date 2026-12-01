@@ -9,3 +9,6 @@ coverage/
 *.log
 NUL
 benchmarks/latest.json
+release/
+**/.claude-plugin/types/
+plugins/superclaude/tsconfig.json

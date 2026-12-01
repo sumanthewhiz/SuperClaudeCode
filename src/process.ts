@@ -12,6 +12,27 @@ export interface Executable {
   source: string;
 }
 
+export const minimumClaudeVersion = '2.1.326';
+const checkedCommands = new Set<string>();
+
+export function supportsLocalCommands(text: string): boolean {
+  const match = /^\s*(\d+)\.(\d+)\.(\d+)/.exec(text);
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number) as [number, number, number];
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 326)));
+}
+
+export async function requireLocalCommands(target: Executable, cwd: string): Promise<void> {
+  if (checkedCommands.has(target.source)) return;
+  const result = await capture(target, ['--version'], cwd);
+  if (result.code !== 0 || !supportsLocalCommands(result.stdout)) {
+    throw new UserError(
+      `Local /scc commands require Claude Code ${minimumClaudeVersion} or later. Re-run the SuperClaudeCode installer, or install the latest Claude and select it with scc config set-claude.`,
+    );
+  }
+  checkedCommands.add(target.source);
+}
+
 async function exists(file: string): Promise<boolean> {
   try {
     if (!(await stat(file)).isFile()) return false;
@@ -69,8 +90,8 @@ export async function resolveClaude(
     .filter(Boolean)
     .flatMap((entry) => names.map((name) => path.join(entry.replace(/^"|"$/g, ''), name)));
   candidates.push(
-    path.join(homedir(), '.claude-cli', 'CurrentVersion', 'claude.exe'),
     path.join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
+    path.join(homedir(), '.claude-cli', 'CurrentVersion', 'claude.exe'),
   );
   for (const candidate of candidates) {
     if (await exists(candidate)) return executable(candidate);

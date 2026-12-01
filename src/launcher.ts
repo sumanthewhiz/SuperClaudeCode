@@ -49,6 +49,7 @@ export interface LaunchOptions {
   maxBudgetUsd?: number;
   nativeTerminal?: boolean;
   github?: boolean;
+  enginePath?: string;
 }
 
 export interface LaunchPlan {
@@ -247,7 +248,10 @@ export class Launcher {
     args.push(...raw);
     if (options.prompt !== undefined) args.push('--', options.prompt);
     return {
-      executable: await resolveClaude(config.claudePath),
+      executable: await resolveClaude(
+        options.enginePath || config.claudePath,
+        options.enginePath ? {} : process.env,
+      ),
       cwd,
       workspace: workspaceName,
       profileName,
@@ -400,6 +404,7 @@ export class Launcher {
         SUPERCLAUDE_HOME: this.config.home,
         SUPERCLAUDE_ENTRY: entryPath,
         SUPERCLAUDE_NODE: process.execPath,
+        SUPERCLAUDE_COMMAND_SCRIPT: path.join(bundledPluginPath, 'scripts', 'local-command.cjs'),
         SUPERCLAUDE_EVENT_SCRIPT: path.join(bundledPluginPath, 'scripts', 'event.cjs'),
         SUPERCLAUDE_SESSION_ID: plan.id || '',
         SUPERCLAUDE_PROFILE: plan.profileName,

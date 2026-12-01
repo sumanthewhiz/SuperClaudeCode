@@ -16,7 +16,7 @@ if (args.includes('--fixture-ready')) {
     if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
   }
 } else if (args.includes('--version')) {
-  console.log('2.1.91 (test fixture)');
+  console.log('2.1.326 (test fixture)');
 } else if (args[0] === 'auth' && args[1] === 'status') {
   console.log(JSON.stringify({ loggedIn: true, authMethod: 'fixture' }));
 } else if (args.includes('--fixture-stream')) {

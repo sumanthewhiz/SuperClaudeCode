@@ -1,0 +1,4 @@
+{
+  "description": "Run SuperClaudeCode management commands locally, without model turns.",
+  "modules": ["./commands.js"]
+}

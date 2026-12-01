@@ -1,7 +1,9 @@
 ---
 description: Inspect SuperClaudeCode MCP and plugin registrations.
+disable-model-invocation: true
 ---
 
-Call `scc_list` with kind `mcp`, then kind `plugins`. Explain that these are wrapper
-registrations, not a connectivity check or a complete list of independently installed
-native plugins. Keep redacted values redacted.
+This local command lists redacted MCP and plugin registrations without a model
+turn. If this text reaches Claude, report that the local handler requires Claude
+Code 2.1.326 or later with mods enabled, then stop. Do not execute a substitute tool
+or invent results.

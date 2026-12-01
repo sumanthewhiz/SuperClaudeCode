@@ -14,8 +14,8 @@ export function splash(): string {
     '             Super Claude Code',
     '                 by Suman',
     '',
-    '  /scc resume       Switch sessions',
-    '  /scc auto on|off  Change native auto mode',
+    '  /scc:resume       Switch sessions',
+    '  /scc:auto on|off  Change native auto mode',
     '',
   ].join('\n');
 }

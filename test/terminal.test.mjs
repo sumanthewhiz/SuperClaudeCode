@@ -33,6 +33,14 @@ test('local slash controls are intercepted but ordinary prompts and namespaced s
   assert.deepEqual(off.command, { kind: 'auto', enabled: false });
 });
 
+test('the managed terminal preserves native command discovery and autocomplete input', () => {
+  const router = new InputRouter(false);
+  const keys = Buffer.from('/scc:r\t\r/scc:auto on\r');
+  const events = router.feed(keys);
+  assert.ok(events.every((event) => event.type === 'input'));
+  assert.equal(Buffer.concat(events.map((event) => event.data)).toString(), keys.toString());
+});
+
 test('pasted multiline controls never execute locally; a submitted single-line command does', () => {
   const router = new InputRouter();
   const paste = Buffer.from('\x1b[200~/scc auto on\r\nexample\x1b[201~\r');
@@ -134,13 +142,21 @@ test(
       );
       const secondId = (await f.sessions.list()).find((session) => session.id !== firstId).id;
       await until(async () => (await readFile(trace, 'utf8')).includes(secondId));
-      second.write('/scc resume\r');
+      second.write('/scc:r\t\r');
       await until(() => output.includes('SuperClaudeCode - Resume session'));
       second.write('\x1b[B\r');
       await until(async () => (await f.sessions.read(firstId)).launches === 2);
       assert.equal((await f.sessions.read(firstId)).status, 'running');
       assert.notEqual((await f.sessions.read(secondId)).status, 'running');
       assert.equal((await first.exited).code, 0);
+      await until(
+        async () =>
+          (await readFile(trace, 'utf8'))
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => JSON.parse(line))
+            .filter((event) => event.event === 'start' && event.id === firstId).length === 2,
+      );
       second.write('/exit\r');
       assert.equal((await second.exited).code, 0);
     } finally {
@@ -211,7 +227,7 @@ test(
       await until(async () => (await history()).some((event) => event.event === 'start'));
       const current = (await history()).find((event) => event.event === 'start').id;
       assert.ok(output.includes('Super Claude Code') && output.includes('by Suman'));
-      term.write('/scc resume\r');
+      term.write('/scc:r\t\r');
       await until(() => output.includes('SuperClaudeCode - Resume session'));
       term.write('x');
       await until(() => output.includes('Active sessions cannot be deleted.'));
@@ -222,22 +238,38 @@ test(
       await until(
         async () => !(await f.sessions.list()).some((session) => session.id === deletable),
       );
+      await until(() =>
+        output
+          .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+          .replace(/\s/g, '')
+          .includes('SessiondeletedfromSuperClaudeCode.'),
+      );
       term.write('\r');
       await until(async () =>
         (await history()).some((event) => event.event === 'start' && event.id === earlier),
       );
       assert.notEqual((await f.sessions.read(current)).status, 'running');
       assert.equal((await f.sessions.read(earlier)).status, 'running');
-      term.write('/scc auto on\r');
+      term.write('/scc:auto on\r');
       await until(async () =>
         (await history()).some((event) => event.id === earlier && event.mode === 'auto'),
       );
       assert.equal((await f.sessions.read(earlier)).permissionMode, 'auto');
-      term.write('/scc auto off\r');
+      term.write('/scc:auto off\r');
       await until(async () =>
         (await history()).some((event) => event.id === earlier && event.mode === 'default'),
       );
       assert.equal((await f.sessions.read(earlier)).permissionMode, 'default');
+      const beforeRestart = (await f.sessions.read(earlier)).launches;
+      term.write('/scc:restart\r');
+      await until(async () => (await f.sessions.read(earlier)).launches === beforeRestart + 1);
+      await until(
+        async () =>
+          (await history()).filter((event) => event.event === 'start' && event.id === earlier)
+            .length === 4,
+      );
+      assert.equal((await f.sessions.read(earlier)).permissionMode, 'default');
+      assert.equal((await f.sessions.read(earlier)).status, 'running');
       assert.ok(
         !(await history()).some(
           (event) => event.event === 'prompt' && event.text.startsWith('/scc'),

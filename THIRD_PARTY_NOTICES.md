@@ -1,5 +1,8 @@
 # Third-party notices
 
+SuperClaudeCode's original source is licensed under the MIT License in `LICENSE`.
+Dependency and platform licenses remain separate and are not replaced by it.
+
 SuperClaudeCode is independently implemented. Its source package does not contain
 proprietary product code, internal documentation, corporate service configuration,
 credentials, or a copy of the Claude Code engine.

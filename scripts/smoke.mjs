@@ -5,13 +5,23 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ConfigStore } from '../dist/storage.js';
+import { stateHome } from '../dist/paths.js';
+import { resolveClaude } from '../dist/process.js';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
+const target = await resolveClaude((await new ConfigStore(stateHome()).read()).claudePath);
 const root = await mkdtemp(path.join(tmpdir(), 'superclaude-live-'));
 const home = path.join(root, 'state');
 const cwd = path.join(root, 'workspace');
 await mkdir(cwd);
-const env = { ...process.env, SUPERCLAUDE_HOME: home, NO_COLOR: '1', FORCE_COLOR: undefined };
+const env = {
+  ...process.env,
+  SUPERCLAUDE_BIN: target.source,
+  SUPERCLAUDE_HOME: home,
+  NO_COLOR: '1',
+  FORCE_COLOR: undefined,
+};
 
 function run(args) {
   return new Promise((resolve, reject) => {
@@ -185,18 +195,10 @@ try {
     ),
     'Built-in management MCP service did not connect.',
   );
-  assert.ok(
-    events.some(
-      (event) =>
-        event.type === 'assistant' &&
-        event.message?.content?.some(
-          (block) => block.type === 'tool_use' && block.name.endsWith('__scc_status'),
-        ),
-    ),
-    'The in-session status command did not invoke its management tool.',
-  );
+  assert.equal(events.findLast((event) => event.type === 'result')?.num_turns, 0);
+  assert.equal(events.findLast((event) => event.type === 'result')?.total_cost_usd, 0);
   assert.equal(events.findLast((event) => event.type === 'result')?.is_error, false);
-  console.log('PASS native slash command and built-in management tool');
+  console.log('PASS native local command without a model turn; management MCP connected');
 
   const configured = (
     await run([
@@ -204,7 +206,7 @@ try {
       '--ephemeral',
       '--integration',
       '--strict-mcp',
-      '/scc:configure Create a profile named smoke-check by cloning the plan profile.',
+      '/scc:configure profile create smoke-check --from plan',
       '--',
       ...integratedOptions,
     ])
@@ -213,6 +215,7 @@ try {
     .split(/\r?\n/)
     .map((line) => JSON.parse(line));
   assert.equal(configured.findLast((event) => event.type === 'result')?.is_error, false);
+  assert.equal(configured.findLast((event) => event.type === 'result')?.num_turns, 0);
   assert.equal(
     JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).profiles['smoke-check']
       .permissionMode,

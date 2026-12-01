@@ -12,11 +12,14 @@ import { pickSession } from './session-picker.js';
 import { requestHandoff, serveHandoff, waitInactive } from './handoff.js';
 import { messageOf, UserError } from './errors.js';
 import { showSplash } from './splash.js';
+import { readEngineUpdate, startEngineUpdate } from './engine-update.js';
+import { requireLocalCommands } from './process.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 type Intent =
   | { kind: 'resume'; id: string }
   | { kind: 'mode'; id: string; mode: 'auto' | 'default' }
+  | { kind: 'restart'; id: string; enginePath?: string }
   | { kind: 'handoff' };
 
 export async function runWorkspaceConsole(
@@ -53,6 +56,7 @@ export async function runWorkspaceConsole(
       const launcher = new Launcher(store, sessions, async (target, args, cwd, env) => {
         if (!env?.SUPERCLAUDE_SESSION_ID)
           throw new UserError('Terminal controls need a persistent session.');
+        await requireLocalCommands(target, cwd);
         currentId = env.SUPERCLAUDE_SESSION_ID;
         previousMode =
           (
@@ -60,7 +64,7 @@ export async function runWorkspaceConsole(
               permissionMode?: LaunchOptions['permissionMode'];
             }
           ).permissionMode || 'inherit';
-        remembered.set(currentId, { ...options });
+        remembered.set(currentId, { ...options, enginePath: target.source });
         const terminal = new NativeTerminal(
           target,
           args,
@@ -69,7 +73,7 @@ export async function runWorkspaceConsole(
           output.columns || 100,
           output.rows || 30,
         );
-        const router = new InputRouter();
+        const router = new InputRouter(false);
         let modal = false;
         let preview = false;
         let busy = false;
@@ -125,18 +129,31 @@ export async function runWorkspaceConsole(
           terminal.child.stdout.resume();
           if (resetInput) router.reset();
         };
-        const handle = async (command: ConsoleCommand): Promise<void> => {
-          if (busy || stopping) return;
+        const handle = async (
+          command: ConsoleCommand | { kind: 'auto' | 'restart' },
+          signal?: AbortSignal,
+        ): Promise<void> => {
+          if (busy || stopping)
+            throw new UserError('The terminal is already handling a session command.');
           busy = true;
           input.removeListener('data', onData);
           if (escapeTimer) clearTimeout(escapeTimer);
           modalAbort = new AbortController();
+          const cancel = (): void => modalAbort?.abort();
+          signal?.addEventListener('abort', cancel, { once: true });
           if (!modal) output.write('\x1b[?1049h');
           modal = true;
           preview = false;
           output.write('\x1b[2J\x1b[H');
           try {
-            if (command.kind === 'resume') {
+            if (command.kind === 'restart') {
+              const update = await readEngineUpdate(store.home);
+              if (update?.status === 'running' || update?.status === 'failed')
+                throw new UserError(
+                  'The Claude update is not ready. This conversation is unchanged.',
+                );
+              intent = { kind: 'restart', id: currentId, enginePath: update?.executable };
+            } else if (command.kind === 'resume') {
               const id = await pickSession(sessions, currentId, modalAbort.signal);
               if (id && id !== currentId) {
                 const selected = await sessions.find(id);
@@ -160,7 +177,22 @@ export async function runWorkspaceConsole(
                 intent = { kind: 'resume', id };
               }
             } else if (command.kind === 'auto') {
-              intent = { kind: 'mode', id: currentId, mode: command.enabled ? 'auto' : 'default' };
+              const { select } = await import('@inquirer/prompts');
+              const enabled =
+                'enabled' in command
+                  ? command.enabled
+                  : await select(
+                      {
+                        message: 'Native auto permission mode',
+                        choices: [
+                          { name: 'On - native auto mode', value: true },
+                          { name: 'Off - native default permission mode', value: false },
+                        ],
+                        default: previousMode === 'auto',
+                      },
+                      { signal: modalAbort.signal },
+                    );
+              intent = { kind: 'mode', id: currentId, mode: enabled ? 'auto' : 'default' };
             } else {
               output.write(
                 'SuperClaudeCode commands\n\n/scc resume       Scroll and switch sessions; x deletes inactive entries\n/scc auto on      Use native auto permission mode\n/scc auto off     Return to native default permission mode\n\nPress any key to return.',
@@ -169,13 +201,18 @@ export async function runWorkspaceConsole(
               await new Promise<void>((resolve) => input.once('keypress', () => resolve()));
             }
             restore();
-            if (intent && intent.kind !== 'handoff') await exitNative();
+            if (intent && intent.kind !== 'handoff') {
+              await exitNative();
+            }
           } catch (error) {
             restore();
+            intent = undefined;
             output.write(`\n${pc.yellow(messageOf(error))}\n`);
             terminal.write('\x0c');
+            throw error;
           } finally {
             busy = false;
+            signal?.removeEventListener('abort', cancel);
             modalAbort = undefined;
             if (!stopping) input.on('data', onData);
           }
@@ -197,7 +234,8 @@ export async function runWorkspaceConsole(
                 );
                 output.write(`\x1b[3;${3 + (event.cursor ?? event.text.length)}H`);
               } else if (preview) restore(false);
-            } else void handle(event.command);
+            } else
+              void handle(event.command).catch((error) => output.write(`\n${messageOf(error)}\n`));
           }
         };
         const onData = (data: Buffer): void => {
@@ -209,12 +247,32 @@ export async function runWorkspaceConsole(
         };
         let closeControl: () => Promise<void>;
         try {
-          closeControl = await serveHandoff(store.home, currentId, async () => {
-            if (busy || router.hasPendingInput)
-              throw new UserError('This terminal is editing or handling a session command.');
-            intent = { kind: 'handoff' };
-            await exitNative();
-          });
+          closeControl = await serveHandoff(
+            store.home,
+            currentId,
+            async () => {
+              if (busy || router.hasPendingInput)
+                throw new UserError('This terminal is editing or handling a session command.');
+              intent = { kind: 'handoff' };
+              await exitNative();
+            },
+            async (command, signal) => {
+              if (command.action === 'update') {
+                await startEngineUpdate(store);
+                return;
+              }
+              await handle(
+                command.action === 'resume'
+                  ? { kind: 'resume' }
+                  : command.action === 'restart'
+                    ? { kind: 'restart' }
+                    : command.mode
+                      ? { kind: 'auto', enabled: command.mode === 'on' }
+                      : { kind: 'auto' },
+                signal,
+              );
+            },
+          );
         } catch (error) {
           terminal.stop();
           await terminal.exited;
@@ -226,7 +284,10 @@ export async function runWorkspaceConsole(
         input.resume();
         input.on('data', onData);
         try {
-          return { ...(await terminal.exited), keepActive: intent?.kind === 'mode' };
+          return {
+            ...(await terminal.exited),
+            keepActive: intent?.kind === 'mode' || intent?.kind === 'restart',
+          };
         } finally {
           modalAbort?.abort();
           if (escapeTimer) clearTimeout(escapeTimer);
@@ -285,11 +346,16 @@ export async function runWorkspaceConsole(
         name: undefined,
         prompt: undefined,
         ...(requested.kind === 'mode' ? { permissionMode: requested.mode } : {}),
+        ...(requested.kind === 'restart' && requested.enginePath
+          ? { enginePath: requested.enginePath }
+          : {}),
       };
       if (requested.kind === 'mode')
         output.write(
           `\nReopening this conversation in native ${requested.mode} permission mode.\n`,
         );
+      else if (requested.kind === 'restart')
+        output.write('\nRestarting Claude Code and resuming this conversation.\n');
     }
   } finally {
     input.setRawMode(originalRaw || false);

@@ -21,7 +21,7 @@ function run(f, args, extra = {}) {
 test('help and dry-run work without creating any wrapper state', async (t) => {
   const f = await fixture(t);
   assert.match(run(f, ['--help']).stdout, /workspace/);
-  assert.equal(run(f, ['--version']).stdout.trim(), '0.2.0');
+  assert.equal(run(f, ['--version']).stdout.trim(), '0.2.1');
   const result = run(f, ['chat', '--dry-run', 'hello']);
   assert.equal(result.status, 0, result.stderr);
   const plan = JSON.parse(result.stdout);
@@ -68,7 +68,7 @@ test('CLI starts through a linked package directory, as used by npm link', async
     timeout: 20_000,
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), '0.2.0');
+  assert.equal(result.stdout.trim(), '0.2.1');
 });
 
 test('print mode preserves stdin, arguments and environment without loading interactive integrations', async (t) => {

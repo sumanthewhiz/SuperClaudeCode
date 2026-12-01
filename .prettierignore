@@ -3,3 +3,5 @@ dist
 coverage
 package-lock.json
 *.tgz
+# Preserve collaboratively edited README prose.
+README.md

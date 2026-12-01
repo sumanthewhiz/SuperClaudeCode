@@ -1,6 +1,8 @@
 ---
 description: Show the active SuperClaudeCode workspace, profile and session.
+disable-model-invocation: true
 ---
 
-Call the read-only `scc_status` tool and present its observed values concisely.
-Do not infer missing state or modify configuration.
+This local command displays the active context without a model turn. If this text
+reaches Claude, report that the local handler requires Claude Code 2.1.326 or later
+with mods enabled, then stop. Do not execute a substitute tool or invent results.
