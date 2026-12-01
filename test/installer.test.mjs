@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+import { NativeTerminal } from '../dist/terminal-host.js';
 import { fixture, project } from './helpers.mjs';
 
 async function downloadFixture(t, scenario) {
@@ -138,6 +141,171 @@ async function installerFixture(t) {
     );
   return { ...f, archive, checksum, installRoot, install, pack, entry };
 }
+
+async function promptedInstaller(f, inline = false) {
+  const profile = path.join(f.root, 'isolated profile');
+  const temporary = path.join(f.root, 'installer temporary');
+  await mkdir(profile);
+  await mkdir(temporary);
+  const executable = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  const command = inline
+    ? [
+        '-NoLogo',
+        '-NoProfile',
+        '-Command',
+        `function Get-Command { param($Name,$CommandType,$ErrorAction); if($Name -ne 'curl.exe'){throw 'Unexpected command discovery.'} }
+function Invoke-WebRequest { throw 'A download ran before the prompt test was cancelled.' }
+function Start-Sleep { param($Seconds) }
+[IO.File]::ReadAllText($env:SCC_INSTALLER_PATH) | iex`,
+      ]
+    : [
+        '-NoLogo',
+        '-NoProfile',
+        '-File',
+        path.join(project, 'install.ps1'),
+        '-ArchivePath',
+        f.archive,
+        '-ChecksumPath',
+        f.checksum,
+        '-NoPathUpdate',
+        '-SkipClaudeInstall',
+      ];
+  const terminal = new NativeTerminal(
+    { command: executable, prefixArgs: [], source: executable },
+    command,
+    f.cwd,
+    {
+      ...f.env,
+      USERPROFILE: profile,
+      TEMP: temporary,
+      TMP: temporary,
+      SCC_INSTALLER_PATH: path.join(project, 'install.ps1'),
+    },
+    140,
+    35,
+  );
+  let output = '',
+    closed;
+  terminal.on('data', (data) => {
+    output += data;
+  });
+  terminal.on('diagnostic', (data) => {
+    output += data;
+  });
+  terminal.exited.then((result) => {
+    closed = result;
+  });
+  const plain = () => stripVTControlCharacters(output).replace(/\s+/g, '').toLowerCase();
+  const wait = async (text) => {
+    const deadline = Date.now() + 20000;
+    while (!plain().includes(text)) {
+      if (closed || Date.now() > deadline) throw new Error(output);
+      await sleep(50);
+    }
+  };
+  const defaultRoot = path.join(profile, 'SuperClaudeCode');
+  try {
+    await wait('pressentertokeepthisfolder');
+    assert.ok(plain().includes('defaultinstallationfolder:'));
+    assert.ok(plain().includes(defaultRoot.replace(/\s+/g, '').toLowerCase()));
+    assert.ok(!plain().includes('gettingtheverifiedrelease'));
+    assert.deepEqual(await readdir(temporary), []);
+    await assert.rejects(access(defaultRoot), { code: 'ENOENT' });
+  } catch (error) {
+    terminal.stop();
+    await terminal.exited;
+    throw error;
+  }
+  return { terminal, defaultRoot, temporary, plain, wait, output: () => output };
+}
+
+test(
+  'installer confirms the user-profile default or a custom folder before starting',
+  { skip: process.platform !== 'win32', timeout: 120000 },
+  async (t) => {
+    for (const custom of [false, true]) {
+      const f = await installerFixture(t);
+      const run = await promptedInstaller(f);
+      const expected = custom ? path.join(f.cwd, 'selected folder & spaces') : run.defaultRoot;
+      const timer = setTimeout(() => run.terminal.stop(), 45000);
+      try {
+        if (custom) {
+          run.terminal.write(`"${f.entry}"\r`);
+          await run.wait('invalidinstallationfolder:');
+          assert.ok(!run.plain().includes('gettingtheverifiedrelease'));
+          run.terminal.write('".\\selected folder & spaces"\r');
+        } else run.terminal.write('\r');
+        assert.equal((await run.terminal.exited).code, 0, run.output());
+        const current = JSON.parse(await readFile(path.join(expected, 'current.json'), 'utf8'));
+        assert.equal(current.version, '0.2.1');
+        assert.ok(current.entry.startsWith(expected + path.sep));
+        if (custom) await assert.rejects(access(run.defaultRoot), { code: 'ENOENT' });
+      } finally {
+        clearTimeout(timer);
+        run.terminal.stop();
+        await run.terminal.exited;
+      }
+    }
+  },
+);
+
+test(
+  'installer cancellation and unattended runs without an explicit folder make no installation',
+  { skip: process.platform !== 'win32', timeout: 60000 },
+  async (t) => {
+    const f = await installerFixture(t);
+    const run = await promptedInstaller(f, true);
+    const timer = setTimeout(() => run.terminal.stop(), 15000);
+    try {
+      run.terminal.write('\x03');
+      await run.terminal.exited;
+      assert.ok(!run.plain().includes('gettingtheverifiedrelease'));
+      await assert.rejects(access(run.defaultRoot), { code: 'ENOENT' });
+      assert.deepEqual(await readdir(run.temporary), []);
+    } finally {
+      clearTimeout(timer);
+      run.terminal.stop();
+      await run.terminal.exited;
+    }
+    const result = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-File',
+        path.join(project, 'install.ps1'),
+        '-ArchivePath',
+        f.archive,
+        '-ChecksumPath',
+        f.checksum,
+        '-NoPathUpdate',
+        '-SkipClaudeInstall',
+      ],
+      {
+        env: {
+          ...f.env,
+          USERPROFILE: path.dirname(run.defaultRoot),
+          TEMP: run.temporary,
+          TMP: run.temporary,
+        },
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    );
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /supply -InstallRoot/);
+    assert.doesNotMatch(result.stdout, /Getting the verified release/);
+    await assert.rejects(access(run.defaultRoot), { code: 'ENOENT' });
+    assert.deepEqual(await readdir(run.temporary), []);
+  },
+);
 
 test(
   'installer rejects a checksum mismatch before activation',

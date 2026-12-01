@@ -147,7 +147,7 @@ export async function callBridge(
 
 export async function startBridge(store = new ConfigStore(stateHome())): Promise<void> {
   const server = new Server(
-    { name: 'superclaude-control', version: '0.2.4' },
+    { name: 'superclaude-control', version: '0.2.5' },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

@@ -50,6 +50,12 @@ Run this in **Windows PowerShell**:
 irm https://github.com/sumanthewhiz/SuperClaudeCode/releases/latest/download/install.ps1 | iex
 ```
 
+Before downloading the release, the installer displays the expanded default folder,
+`%USERPROFILE%\SuperClaudeCode`. Press **Enter** to keep it, or enter another folder.
+**Ctrl+C** cancels before installation starts. An explicit `-InstallRoot` selects
+the destination without a prompt for unattended runs; otherwise a non-interactive
+run stops rather than silently choosing a location.
+
 The per-user installer verifies the release checksum and prepares the required
 runtimes. Installation requires neither a repository checkout nor manual npm setup
 or administrator access. Supported Node.js and Claude Code installations are reused;
@@ -67,6 +73,8 @@ scc auth login
 The same command upgrades SuperClaudeCode without removing profiles or session
 data. Exit and reopen existing SCC terminals after a wrapper upgrade so the
 controller and plugin run the same version.
+The selected installation is placed first on your user PATH; existing installations
+and saved session data are not removed when you choose a different folder.
 If PowerShell script execution is disabled, use `scc.cmd`; the installer does not
 change your execution policy.
 

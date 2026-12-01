@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Programs\SuperClaudeCode'),
+    [string]$InstallRoot = (Join-Path $env:USERPROFILE 'SuperClaudeCode'),
     [string]$Version = 'latest',
     [string]$ArchivePath,
     [string]$ChecksumPath,
@@ -9,6 +9,7 @@ param(
 )
 
 & {
+param([bool]$InstallRootSpecified)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -16,6 +17,47 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Show-Step([int]$Number, [string]$Message) {
     $bar = ('=' * $Number).PadRight(5, '.')
     Write-Host "  [$bar] $Number/5 $Message" -ForegroundColor Cyan
+}
+
+function Get-InstallDirectory([string]$Default, [bool]$Specified) {
+    if (-not $Specified) {
+        Write-Host "  Default installation folder: $Default" -ForegroundColor Cyan
+    }
+    while ($true) {
+        $value = $Default
+        if (-not $Specified) {
+            try {
+                $answer = Read-Host '  Press Enter to keep this folder, or enter a different folder'
+            } catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch {
+                throw 'An installation folder must be confirmed. Run interactively, or supply -InstallRoot <path> for an unattended installation.'
+            }
+            if ($null -eq $answer) {
+                throw 'No installation folder was confirmed. Supply -InstallRoot <path> for an unattended installation.'
+            }
+            if (-not [string]::IsNullOrWhiteSpace($answer)) { $value = $answer }
+        }
+        try {
+            if ([string]::IsNullOrWhiteSpace($value)) { throw 'The installation folder cannot be empty.' }
+            $value = $value.Trim()
+            if ($value.Length -ge 2 -and $value[0] -eq $value[$value.Length - 1] -and
+                $value[0] -in @([char]34, [char]39)) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            if ([string]::IsNullOrWhiteSpace($value)) { throw 'The installation folder cannot be empty.' }
+            $value = [Environment]::ExpandEnvironmentVariables($value)
+            $provider = $null
+            $drive = $null
+            $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value, [ref]$provider, [ref]$drive)
+            if ($provider.Name -ne 'FileSystem') { throw 'Choose a filesystem folder.' }
+            $resolved = [IO.Path]::GetFullPath($resolved)
+            if (Test-Path -LiteralPath $resolved -PathType Leaf) { throw 'That path is an existing file, not a folder.' }
+            return $resolved
+        } catch {
+            if ($Specified) { throw }
+            Write-Host "  Invalid installation folder: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
 }
 
 function Get-Download([string]$Url, [string]$Destination) {
@@ -133,9 +175,6 @@ function Find-Claude {
     return $null
 }
 
-$temporary = Join-Path ([IO.Path]::GetTempPath()) ('superclaude-install-' + [guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($temporary) | Out-Null
-$root = [IO.Path]::GetFullPath($InstallRoot)
 $staging = $null
 $previousTls = [Net.ServicePointManager]::SecurityProtocol
 Write-Host @'
@@ -154,7 +193,11 @@ Write-Host @'
 
 '@ -ForegroundColor Cyan
 
+$root = Get-InstallDirectory $InstallRoot $InstallRootSpecified
+Write-Host "  Installation folder: $root`n" -ForegroundColor Cyan
+$temporary = Join-Path ([IO.Path]::GetTempPath()) ('superclaude-install-' + [guid]::NewGuid().ToString('N'))
 try {
+    [IO.Directory]::CreateDirectory($temporary) | Out-Null
     if ([int]$previousTls -ne 0) {
         [Net.ServicePointManager]::SecurityProtocol = $previousTls -bor [Net.SecurityProtocolType]::Tls12
     }
@@ -269,13 +312,13 @@ exit $LASTEXITCODE
     }
     if (-not $NoPathUpdate) {
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $parts = @($userPath -split ';' | Where-Object { $_ })
-        if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
-            [Environment]::SetEnvironmentVariable('Path', (($parts + $bin) -join ';'), 'User')
+        $parts = @($userPath -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $bin.TrimEnd('\') })
+        $preferredPath = (@($bin) + $parts) -join ';'
+        if ($userPath -cne $preferredPath) {
+            [Environment]::SetEnvironmentVariable('Path', $preferredPath, 'User')
         }
-        if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
-            $env:Path = "$bin;$env:Path"
-        }
+        $remaining = @($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $bin.TrimEnd('\') })
+        $env:Path = (@($bin) + $remaining) -join ';'
     }
     Write-Host "`n  [=====] Installed SuperClaudeCode $($manifest.version)" -ForegroundColor Green
     Write-Host "  Type scc to start. Use scc auth login if Claude needs sign-in.`n"
@@ -284,4 +327,4 @@ exit $LASTEXITCODE
     if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force }
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
 }
-}
+} ($PSBoundParameters.ContainsKey('InstallRoot'))

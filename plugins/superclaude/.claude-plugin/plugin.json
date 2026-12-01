@@ -1,6 +1,6 @@
 {
   "name": "scc",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "license": "MIT",
   "description": "SuperClaudeCode in-session workspace, profile, session, agent and automation management.",
   "author": {
