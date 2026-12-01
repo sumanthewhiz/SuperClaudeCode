@@ -8,22 +8,25 @@ import { z } from 'zod';
 import { UserError, isErrno } from './errors.js';
 import { atomicJson, readJson } from './storage.js';
 import type { SessionStore } from './sessions.js';
+import { permissionModeSchema } from './schema.js';
 
 export const sessionControlSchema = z
   .object({
     action: z.enum(['resume', 'auto', 'restart', 'update']),
     mode: z.enum(['on', 'off']).optional(),
+    currentMode: permissionModeSchema.optional(),
   })
   .strict()
   .refine(
-    (value) => value.action === 'auto' || value.mode === undefined,
-    'Only auto accepts a mode.',
+    (value) =>
+      value.action === 'auto' || (value.mode === undefined && value.currentMode === undefined),
+    'Only auto accepts mode selections.',
   );
 export type SessionControlCommand = z.infer<typeof sessionControlSchema>;
 export type SessionControls = (
   command: SessionControlCommand,
   signal: AbortSignal,
-) => Promise<void>;
+) => Promise<string | void>;
 
 const endpointSchema = z
   .object({
@@ -83,8 +86,11 @@ export async function serveHandoff(
           const cancellation = new AbortController();
           socket.setTimeout(0);
           socket.once('close', () => cancellation.abort());
-          await controls(sessionControlSchema.parse(request.command), cancellation.signal);
-          socket.end('{"accepted":true}\n');
+          const result = await controls(
+            sessionControlSchema.parse(request.command),
+            cancellation.signal,
+          );
+          socket.end(`${JSON.stringify({ accepted: true, result })}\n`);
           return;
         }
         if (request.operation && request.operation !== 'handoff')
@@ -107,7 +113,7 @@ export async function serveHandoff(
     pid: process.pid,
     address,
     capability,
-    protocol: 5,
+    protocol: 6,
     controls: Boolean(controls),
   });
   return async () => {
@@ -132,7 +138,7 @@ async function controllerRequest(home: string, id: string, request: object): Pro
       throw new UserError('Start an interactive SuperClaudeCode terminal to use this command.');
     throw error;
   }
-  if (endpoint.protocol !== 5 || !endpoint.controls) {
+  if (endpoint.protocol !== 6 || !endpoint.controls) {
     throw new UserError(
       'This running terminal uses an older controller. Restart SuperClaudeCode once and resume this conversation to load the native menu commands.',
     );
@@ -175,8 +181,11 @@ export async function requestSessionControl(
   home: string,
   id: string,
   command: SessionControlCommand,
-): Promise<void> {
-  await controllerRequest(home, id, { operation: 'control', command });
+): Promise<string | undefined> {
+  return z
+    .string()
+    .optional()
+    .parse(await controllerRequest(home, id, { operation: 'control', command }));
 }
 
 export async function requestHandoff(home: string, id: string): Promise<boolean> {

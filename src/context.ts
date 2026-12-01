@@ -3,7 +3,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isErrno } from './errors.js';
 import { getProfile } from './manager.js';
-import { permissionModeSchema, sessionSchema } from './schema.js';
+import { effortSchema, permissionModeSchema, sessionSchema } from './schema.js';
+import type { Config, Profile } from './schema.js';
 import { SessionStore } from './sessions.js';
 import type { ConfigStore } from './storage.js';
 import { redactConfig } from './storage.js';
@@ -56,6 +57,7 @@ const activeContextSchema = z
     sessionId: z.uuid().nullable(),
     permissionMode: permissionModeSchema,
     model: z.string(),
+    effort: effortSchema.nullable().optional(),
     agent: z.string().nullable(),
     mcpServers: z.array(z.string()),
     plugins: z.number().int().nonnegative(),
@@ -68,6 +70,9 @@ export async function contextSnapshot(store: ConfigStore, env: NodeJS.ProcessEnv
     ? activeContextSchema.parse(JSON.parse(env.SUPERCLAUDE_CONTEXT))
     : undefined;
   const profileName = active?.profile || env.SUPERCLAUDE_PROFILE || config.defaultProfile;
+  const saved = active?.sessionId
+    ? await new SessionStore(store.home).configuration(active.sessionId)
+    : undefined;
   const profile = active ? undefined : getProfile(config, profileName);
   const sessions = await new SessionStore(store.home).list();
   return {
@@ -79,8 +84,10 @@ export async function contextSnapshot(store: ConfigStore, env: NodeJS.ProcessEnv
     profile: profileName,
     projectConfig: active ? active.projectConfig : env.SUPERCLAUDE_PROJECT_CONFIG || null,
     sessionId: active ? active.sessionId : env.SUPERCLAUDE_SESSION_ID || null,
-    permissionMode: active?.permissionMode || profile!.permissionMode,
-    model: active?.model || profile!.model || 'Claude default',
+    permissionMode:
+      saved?.profile.permissionMode || active?.permissionMode || profile!.permissionMode,
+    model: saved?.profile.model || active?.model || profile?.model || 'Claude default',
+    effort: saved?.profile.effort || active?.effort || profile?.effort || 'Claude default',
     agent: active ? active.agent : profile!.agent || null,
     workspaces: Object.keys(config.workspaces).length,
     sessions: sessions.length,
@@ -88,6 +95,18 @@ export async function contextSnapshot(store: ConfigStore, env: NodeJS.ProcessEnv
     mcpServers: active?.mcpServers || Object.keys(listedMcpServers(profile!)),
     plugins: active?.plugins ?? profile!.plugins.length + Number(profile!.bundledPlugin),
     configFile: store.file,
+  };
+}
+
+async function activeProfile(store: ConfigStore, config: Config): Promise<Profile> {
+  const id = process.env.SUPERCLAUDE_SESSION_ID;
+  const saved = id ? await new SessionStore(store.home).configuration(id) : undefined;
+  if (!saved) return getProfile(config, process.env.SUPERCLAUDE_PROFILE || undefined);
+  return {
+    ...saved.profile,
+    github: saved.options.github ?? saved.profile.github,
+    bundledPlugin: saved.options.integration ?? saved.profile.bundledPlugin,
+    plugins: saved.options.plugins === false ? [] : saved.profile.plugins,
   };
 }
 
@@ -107,15 +126,13 @@ export async function listContext(store: ConfigStore, kind: string) {
           { description: agent.description, tools: agent.tools, model: agent.model },
         ]),
       );
-    case 'mcp':
-      return listedMcpServers(
-        getProfile(
-          redactConfig(config) as typeof config,
-          process.env.SUPERCLAUDE_PROFILE || undefined,
-        ),
-      );
+    case 'mcp': {
+      const profile = await activeProfile(store, config);
+      const safe = redactConfig({ ...config, profiles: { active: profile } }) as Config;
+      return listedMcpServers(safe.profiles.active!);
+    }
     case 'plugins':
-      return getProfile(config, process.env.SUPERCLAUDE_PROFILE || undefined).plugins;
+      return (await activeProfile(store, config)).plugins;
     case 'jobs':
       try {
         const names = await readdir(path.join(store.home, 'jobs'));

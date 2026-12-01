@@ -22,26 +22,27 @@ workflow without leaving the conversation.
                  by Suman
 ```
 
-## What the wrapper adds
+## What SuperClaudeCode adds
 
-| Capability                     | Practical value                                                                             |
-| ------------------------------ | ------------------------------------------------------------------------------------------- |
-| `/scc:resume`                  | Switch between named conversations from Claude's native command menu                        |
-| `/scc:auto on` / `off`         | Change native permission mode in the current conversation                                   |
-| Local management commands      | Inspect and configure the workspace without model turns, thinking time or token charges     |
-| `/scc:update` / `/scc:restart` | Update Claude in the background, then resume the same conversation on the updated runtime   |
-| GitHub MCP by default          | Work with repositories, issues and pull requests without hand-building an MCP configuration |
-| Named workspaces               | Move between repositories without repeatedly entering paths                                 |
-| Profiles and project overlays  | Reuse model, agent, permission, tool and plugin selections                                  |
-| Reusable agents                | Keep focused instructions and tool sets together                                            |
-| Local and marketplace plugins  | Manage extensions through the same CLI                                                      |
-| Batch runs and evaluations     | Execute datasets, save results, grade output and compare outcomes                           |
-| Monitoring and diagnostics     | Inspect sessions and jobs without extra model calls                                         |
+| Command                                              | Capability                     | Value                                                                                            |
+| ---------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `/scc:resume`                                        | Session switching              | Switch between named conversations from Claude's native command menu                             |
+| `scc --resume <id>`, `/scc:restart`                  | Configuration continuity       | Restore each conversation's execution settings rather than rebuilding them from current defaults |
+| `/scc:auto on`, `/scc:auto off`                      | Live auto-mode controls        | Change native permission mode without restarting when it already matches                         |
+| `/scc:status`, `/scc:configure`                      | Local workspace management     | Inspect and configure the workspace without model turns or token charges                         |
+| `/scc:update`, `/scc:restart`                        | Background updates and restart | Get notified when Claude is ready, then resume the same conversation on the updated runtime      |
+| `scc`                                                | GitHub MCP by default          | Work with repositories, issues and pull requests without hand-building an MCP configuration      |
+| `scc workspace`                                      | Named workspaces               | Move between repositories without repeatedly entering paths                                      |
+| `scc profile`, `scc --config <file>`                 | Profiles and project overlays  | Reuse model, agent, permission, tool and plugin selections                                       |
+| `scc agent`, `scc --agent <name>`                    | Reusable agents                | Keep focused instructions and tool sets together                                                 |
+| `scc plugin`, `scc marketplace`                      | Local and marketplace plugins  | Manage extensions through the same CLI                                                           |
+| `scc batch`, `scc eval`                              | Batch runs and evaluations     | Execute datasets, save results, grade output and compare outcomes                                |
+| `scc watch sessions`, `scc watch jobs`, `scc doctor` | Monitoring and diagnostics     | Inspect sessions and jobs without extra model calls                                              |
 
 Claude Code remains the execution engine. Its model, tools, permission checks,
 streaming interface and conversation storage are not replaced by a second agent loop.
 
-## Install in one command
+## Installation
 
 Run this in **Windows PowerShell**:
 
@@ -49,31 +50,30 @@ Run this in **Windows PowerShell**:
 irm https://github.com/sumanthewhiz/SuperClaudeCode/releases/latest/download/install.ps1 | iex
 ```
 
-The installer shows the ASCII splash and five progress stages, verifies the release
-bundle's SHA-256 checksum, and installs per user without a repository checkout,
-manual npm commands or administrator access. It reuses a supported Node.js and Claude
-installation, or installs them from their official distributions when needed.
+The per-user installer verifies the release checksum and prepares the required
+runtimes. Installation requires neither a repository checkout nor manual npm setup
+or administrator access. Supported Node.js and Claude Code installations are reused;
+missing or outdated runtimes are obtained from their official distributions.
 
 ```powershell
 scc
-# Only if Claude needs sign-in:
+# Sign in when required:
 scc auth login
 ```
 
-Run the same installation command again to upgrade SuperClaudeCode. Existing
-profiles and session records are stored separately and are preserved. Reopen an
-already-running wrapper once after upgrading so its controller and plugin match.
+The same command upgrades SuperClaudeCode without removing profiles or session
+data. Exit and reopen existing SCC terminals after a wrapper upgrade so the
+controller and plugin run the same version.
 If PowerShell script execution is disabled, use `scc.cmd`; the installer does not
 change your execution policy.
 
-Requirements are Windows 10/11, Node.js 22.13+, and Claude Code 2.1.326+ with mods
-enabled. A Claude account is required for AI tasks, not for local management
-commands. Optional: GitHub CLI, signed in to `github.com`, for automatic GitHub
-MCP authentication.
+The integrated terminal requires Windows 10/11, Node.js 22.13+, and Claude Code
+2.1.326+ with mods enabled. Claude authentication remains with the native runtime.
+A GitHub CLI sign-in to `github.com` enables automatic GitHub MCP authentication.
 
 ### Build from source
 
-For contributors who prefer a checkout:
+For development or installation from a source checkout:
 
 ```powershell
 git clone https://github.com/sumanthewhiz/SuperClaudeCode.git
@@ -86,49 +86,74 @@ scc
 ```
 
 Without linking, use `.\superclaude.ps1` or `node .\dist\cli.js` in place of `scc`.
-The repository is public. Authentication is needed only for account-specific GitHub operations.
+The source repository and release downloads are public.
 
-`scc` opens the integrated conversation directly. The optional menu dashboard is
-`scc hub`. Use `scc --native-terminal` for an unwrapped native terminal without the
+`scc` starts the integrated terminal. `scc hub` provides a menu-based management
+interface. `scc --native-terminal` uses the native terminal without the
 wrapper's session-switching controller. Read-only and configuration commands still
 run locally through the plugin. Core CLI commands and native passthrough remain
 available on other platforms; session switching, background update, restart and mode
-controls currently require the Windows controller. Building that controller uses the platform C#
-compiler; release installations include the compiled host.
+controls currently require the Windows controller. Source builds use the platform
+C# compiler; release installations include the compiled host.
 
-## Session switching and auto mode
+## Session management
 
-Type `/scc` in Claude's native editor to see the registered command menu, including
-`scc:resume` and `scc:auto`. Select a command or complete its name normally. The
-plugin dispatches the selected command directly to local code. The terminal controller
-performs the actual picker or mode change: no model turn, MCP-tool selection,
-simulated list or profile edit is involved.
+The `/scc` command menu is part of Claude's native editor. Management commands
+execute local code rather than requesting model-generated actions. Session
+switching and permission-mode changes are handled by the terminal controller.
 
-| In-conversation command | Action                                                        |
-| ----------------------- | ------------------------------------------------------------- |
-| `/scc:resume`           | Open the session picker                                       |
-| `/scc:auto on`          | Reopen the current conversation in native `auto` mode         |
-| `/scc:auto off`         | Reopen the current conversation in native `default` mode      |
-| `/scc:auto`             | Choose on or off interactively                                |
-| `/scc:help`             | Show command help                                             |
-| `/scc:update`           | Download the latest official Claude release in the background |
-| `/scc:restart`          | Restart Claude and resume this same saved conversation        |
+| In-conversation command | Action                                                              |
+| ----------------------- | ------------------------------------------------------------------- |
+| `/scc:resume`           | Open the session picker                                             |
+| `/scc:auto on`          | Enable native auto mode; leave an already-enabled session running   |
+| `/scc:auto off`         | Select native default mode; avoid a restart when it already matches |
+| `/scc:auto`             | Choose on or off interactively                                      |
+| `/scc:help`             | Show command help                                                   |
+| `/scc:update`           | Download the latest official Claude release in the background       |
+| `/scc:restart`          | Restart Claude and resume this same saved conversation              |
 
-After installing an update, restart SuperClaudeCode once and resume the saved
-conversation so its controller, plugin and MCP server all load the same version.
-Commands affect that conversation immediately; they do not wait for a future
-unrelated session. Local command output is display-only and is not added to Claude's
-model context.
+Commands operate on the current conversation. Their output is display-only and
+does not add management messages to the model's context.
 
-### Update without losing your place
+### Configuration continuity
 
-Enter `/scc:update` and continue working. A separate local process runs the official
-`claude install latest` command; it does not stop or change the running conversation.
-Use `/scc:status` to see whether the update is running, ready or failed, and where its
-log is stored. Repeating `/scc:update` while a download is running reuses that update.
+Each session has a private execution snapshot. Resuming it from the picker,
+restarting it, or launching a fresh `scc --resume` process restores its effective
+profile, model and effort selection, permission mode, agent definition, tool
+restrictions, additional directories, MCP servers, plugins, native settings, and
+saved native arguments. Subsequent edits to a global profile or project overlay
+do not silently change an existing conversation.
+
+The bundled integration checkpoints live native model and permission-mode changes,
+session permission rules, and effort selections made with `/effort <level>`.
+Explicit launch options can override individual saved values:
+
+```powershell
+scc --resume 12ab34cd
+scc --resume 12ab34cd --model sonnet --effort high
+scc --resume 12ab34cd --permission-mode default
+```
+
+An explicit `--profile` or `--config` selects a new base configuration. A new
+argument block after `--` replaces the saved native-argument block. Prompts, output
+mode, and per-run budgets remain invocation options. Referenced plugin and prompt
+files must remain available, and Claude continues to enforce current authentication,
+model availability, and managed policy. Claude's global preferences and settings
+changed outside the wrapper remain under native configuration management.
+
+Older sessions without a configuration snapshot are initialized from their
+available session and profile metadata on the next launch. Previously unsaved
+launch flags cannot be reconstructed retroactively.
+
+### Runtime updates
+
+`/scc:update` runs the official Claude installer in a separate background process.
+The current conversation remains active, and the CLI announces completion or
+failure. `/scc:status` provides the detailed state and log location. Repeating the
+command while a download is running reuses the active update.
 
 When it is ready, enter `/scc:restart`. The wrapper reopens the **same session ID**,
-with its saved conversation, name, workspace and permission selection. It chooses
+with its saved conversation, name, workspace and execution configuration. It chooses
 the verified updated executable, including when an older installation is elsewhere
 on `PATH`. Restart refuses an unfinished or failed update rather than interrupting
 the current session. Without a pending update, it simply restarts the current runtime.
@@ -136,35 +161,37 @@ the current session. Without a pending update, it simply restarts the current ru
 This updates Claude Code itself. Re-run the one-command installer to update the
 SuperClaudeCode wrapper.
 
-### Using the session picker
+### Session picker
 
 - **Up/Down** moves between sessions; **Page Up/Page Down** scrolls longer lists.
 - **Enter** activates the selected session. The previous session becomes inactive.
 - **x** requests deletion from SuperClaudeCode; **y** confirms and any other key cancels.
 - Active sessions cannot be deleted.
-- **Esc** closes the picker without switching.
+- **Esc** closes the picker and restores the current terminal without switching.
 
 Both active and inactive sessions are visible. An active conversation in another
 updated SuperClaudeCode terminal can be handed over; that terminal then returns
 to its shell. For active clients that do not support handoff, activation waits until
 they become inactive, with **Esc** available to cancel waiting.
 
-Deletion removes the wrapper's session record and activity metadata. It does **not**
-delete project files or Claude's separate native transcript. The confirmation states
-this explicitly.
+Deletion removes the wrapper's session record, configuration snapshot and activity
+metadata. Project files and Claude's native transcript are retained.
 
 Switching, restart and auto-mode changes gracefully end the current native run and
 reopen the saved conversation. Native command dispatch waits for an active turn to
 finish; it does not add another agent turn.
-This is a native restart, not a prompt asking the model to pretend that settings changed.
-`auto` is the engine's classifier-based mode, never an alias for permission bypass.
+No restart occurs when the requested auto mode already matches the live native mode.
+`auto` uses Claude's classifier-based permission handling, not permission bypass.
 Native availability and policy restrictions still apply.
 
 New unnamed sessions receive a persistent numeric suffix, such as
 `SuperClaudeCode session 1`. Explicit names are preserved, and resumes do not allocate
 another number.
 
-## Example: move between implementation and review
+## Workspace organization
+
+Named workspaces provide stable references to repositories and their preferred
+launch profiles. A typical implementation-and-review setup is:
 
 ```powershell
 scc workspace add api C:\src\api
@@ -173,9 +200,8 @@ scc workspace add frontend C:\src\frontend --profile review
 scc --workspace api --name "API pagination"
 ```
 
-Work on pagination, then enter `/scc:resume` to select an earlier frontend review.
-Return to the pagination conversation from the same picker; its context is retained.
-Use `/scc:auto off` when you want normal permission prompts before further changes.
+The session picker switches between the implementation and review conversations,
+retaining each one's context and configuration.
 
 CLI equivalents are available for scripts and direct navigation:
 
@@ -191,10 +217,10 @@ scc sessions forget 12ab34cd
 ```
 
 IDs may be full UUIDs or unambiguous prefixes of at least four characters. The picker
-and listings cover sessions created through this wrapper. `forget` removes only
-the wrapper record. Workspace removal never deletes the workspace's files.
+and listings cover sessions created through this wrapper. `forget` removes the wrapper's saved session data, not the native transcript.
+Workspace removal never deletes workspace files.
 
-## GitHub is ready to connect
+## GitHub integration
 
 Interactive sessions include the official public GitHub MCP service:
 
@@ -212,16 +238,15 @@ If authentication is unavailable, sign in with `gh auth login --hostname github.
 and start another session. Access is limited by the account, token scopes and
 GitHub's service policies.
 
-### Example: investigate a pull request
+### Pull-request investigation
 
 ```powershell
 scc --workspace api
 ```
 
-Ask: “Read pull request 123 in my repository, summarize the changed behavior, and
-check whether the local implementation covers the review comments.” The GitHub
-server supplies remote context while Claude works in the selected local workspace.
-Write operations remain subject to native permissions and the GitHub account's rights.
+A request such as “Review pull request 123 and check the local implementation against
+its review comments” combines GitHub context with the selected workspace. Write
+operations remain subject to Claude's permissions and the GitHub account's rights.
 
 For automation, opt in explicitly:
 
@@ -243,7 +268,11 @@ A manually configured server named `github` replaces the built-in definition.
 Automatic credentials are not attached to overridden endpoints; configure their
 authentication explicitly.
 
-## Profiles, project settings and agents
+## Execution profiles and agents
+
+Profiles define reusable defaults for new conversations. Project overlays provide
+repository-specific configuration, while agent definitions provide task-specific
+instructions and tool selections.
 
 ```powershell
 scc profile create focused --from plan
@@ -254,11 +283,11 @@ scc profile show focused
 scc profile import team .\team-profile.json
 ```
 
-The default `inherit` permission selection leaves native settings unchanged.
-Explicit permission selections, including `/scc:auto` changes, are saved with a
-session. They do not change the default profile for other conversations.
+The `inherit` permission selection delegates the initial mode to Claude. Once the
+session starts, its execution snapshot retains the resolved configuration. Changes
+to that session do not modify the defaults used by other conversations.
 
-### Example: a reusable review agent
+### Reusable agents
 
 ```powershell
 scc agent scaffold .\reviewer.json
@@ -271,7 +300,7 @@ Agent files contain `description`, `prompt`, optional `tools`, and optional `mod
 Only the selected definition is supplied to the engine; no background agent starts
 automatically.
 
-### Example: portable repository settings
+### Project overlays
 
 ```powershell
 scc config init .\superclaude.json
@@ -290,26 +319,27 @@ scc --config .\superclaude.json
 }
 ```
 
-Overlays are loaded only when explicitly selected, or when resuming a session that
-selected one. Paths inside an overlay are relative to its file. Profiles are selected
-from explicit options, the resumed session, the overlay, workspace assignment, then
-the default. Explicit launch and saved session permission overrides take precedence.
+An overlay is loaded when explicitly selected, and its effective values are saved
+with the session. Plugin and system-prompt paths resolve relative to the overlay
+file. For new sessions, profile selection follows explicit options, the overlay,
+workspace assignment, then the default profile. Resumes use the saved execution
+snapshot unless configuration is explicitly overridden.
 
-## More in-conversation tools
+## Local command reference
 
 These menu commands execute deterministic local code and require **no model turn**:
 
-| Command           | Purpose                                     |
-| ----------------- | ------------------------------------------- |
-| `/scc:help`       | Discover the integration                    |
-| `/scc:status`     | Inspect the wrapper's active launch context |
-| `/scc:workspaces` | List registered workspaces                  |
-| `/scc:profiles`   | Inspect reusable profiles                   |
-| `/scc:sessions`   | List session records                        |
-| `/scc:tools`      | Inspect MCP and local plugin registrations  |
-| `/scc:agents`     | List reusable agents                        |
-| `/scc:jobs`       | Find saved automation results               |
-| `/scc:configure`  | Apply exact configuration CLI arguments     |
+| Command           | Purpose                                            |
+| ----------------- | -------------------------------------------------- |
+| `/scc:help`       | Display the command reference                      |
+| `/scc:status`     | Inspect the wrapper's active launch context        |
+| `/scc:workspaces` | List registered workspaces                         |
+| `/scc:profiles`   | Inspect reusable profiles                          |
+| `/scc:sessions`   | List session records                               |
+| `/scc:tools`      | Inspect the session's MCP and plugin configuration |
+| `/scc:agents`     | List reusable agents                               |
+| `/scc:jobs`       | Find saved automation results                      |
+| `/scc:configure`  | Apply exact configuration CLI arguments            |
 
 For example:
 
@@ -323,11 +353,12 @@ For example:
 
 `/scc:configure` accepts the same arguments as the `workspace`, `profile`, `agent`,
 `mcp`, `plugin` and `config` CLI groups. Quoted paths are preserved, and arguments
-are not evaluated by a shell. With no arguments it prints examples. Saved profile
-and integration changes apply to subsequent launches; use `/scc:auto` for the
-current conversation's permission mode.
+are not evaluated by a shell. With no arguments it prints usage examples. Profile
+and integration changes affect new sessions; existing conversations retain their
+saved configuration unless explicitly overridden. `/scc:auto` changes the current
+conversation's permission mode.
 
-Three explicitly AI-powered skills use normal Claude turns:
+Three context-aware skills intentionally invoke Claude:
 
 | Skill            | Purpose                                  |
 | ---------------- | ---------------------------------------- |
@@ -365,11 +396,11 @@ wrapper services. Advanced native configuration is available through `scc mcp na
 Plugin lifecycle commands include `install`, `uninstall`, `update`, `enable` and
 `disable`, all through the wrapper.
 
-## Repeat tasks and evaluate results
+## Automation and evaluation
 
-### Example: run independent tasks across repositories
+### Batch execution
 
-Create a JSONL dataset:
+Batch inputs are JSONL records specifying a task ID, working directory and prompt:
 
 ```jsonl
 {"id":"api-review","cwd":"C:\\src\\api","prompt":"Review the current changes without editing files."}
@@ -388,7 +419,7 @@ Concurrency defaults to one and is limited to eight. Time and turn limits are op
 the wrapper does not silently truncate tasks. Ctrl+C cancels running cases and stops
 scheduling new ones. There are no automatic retries or model substitutions.
 
-### Example: catch an output regression
+### Output evaluation
 
 ```powershell
 scc eval plan .\examples\sanity.eval.json
@@ -399,11 +430,11 @@ scc eval compare 12ab34cd 56ef78ab
 
 Checks support `equals`, `contains` and `notContains`. Offline `check` reads
 `CASE-ID.txt` files without invoking Claude. Engine errors are distinct from failed
-expectations. Comparisons report case outcomes, not universal model-quality claims.
+expectations. Comparisons report the outcomes of the supplied cases.
 
 Job responses and manifests are saved locally; `--output DIRECTORY` selects another
-output location. These intentional artifacts can contain task data. Batch
-conversations themselves are ephemeral.
+output location. Result artifacts may contain task data; batch conversations
+themselves are ephemeral.
 
 ## Diagnostics, monitoring and performance
 
@@ -418,10 +449,10 @@ scc sessions events 12ab34cd
 
 Normal print execution inherits native stdin/stdout/stderr without a token-stream
 proxy. Windows interactive controls use an original, local pseudoconsole host, not
-a replacement agent loop. Local command dispatch runs only for an invoked command;
-it adds no model request, reasoning loop or per-tool hook to ordinary coding tasks.
-Session switching, restart and mode changes have native startup cost; GitHub and
-other MCP services have their normal connection/context cost.
+a replacement agent loop. Management and configuration checkpoints run locally,
+without additional model requests or per-tool hooks. Session switching, restart
+and mode changes incur native startup cost. MCP integrations retain their normal
+connection and context costs.
 
 Detailed activity hooks are off by default. `--monitor` enables asynchronous
 metadata-only collection: timestamps, event names and tool names, not prompts,
@@ -431,11 +462,11 @@ tool arguments or results. No telemetry uploader or hosted session service is in
 npm run benchmark -- --output benchmarks\latest.json
 ```
 
-The benchmark measures local startup and byte transport using a synthetic engine.
-It is not a model-quality benchmark. Zero overhead or universal quality parity is
-not claimed.
+The benchmark measures startup latency and byte transport using a synthetic engine.
+It does not measure model quality. Deployment-specific startup and integration
+overhead should be evaluated separately.
 
-## Configuration and data boundaries
+## Configuration and local state
 
 | Setting         | Default                                                       |
 | --------------- | ------------------------------------------------------------- |
@@ -455,9 +486,14 @@ scc auth login
 
 Configuration and session metadata are validated and atomically written. Session
 ownership and local handoff controls prevent duplicate owners and active deletion.
-Credentials are not copied into project files. Public GitHub connectivity is an
-explicit built-in integration; no internal-only service or proprietary product
-implementation is bundled.
+Execution snapshots are stored separately under `session-configs` and are excluded
+from session listings. They may contain user-provided agent instructions or MCP
+configuration, so the state directory should remain private. Automatically resolved
+GitHub credentials are not embedded in snapshots or project files.
+
+Authentication and managed policy remain under Claude's control. The wrapper does
+not upload session state or bundle an internal-only service or proprietary product
+implementation.
 
 Required open-source notices are preserved in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The Windows host is original source
@@ -466,7 +502,7 @@ under `native/`. Claude Code is installed and licensed separately.
 SuperClaudeCode's original code is available under the [MIT License](LICENSE),
 copyright 2026 Suman. Dependency licenses remain in effect for their respective code.
 
-## Build and verification
+## Development and verification
 
 From the source checkout:
 
@@ -479,21 +515,24 @@ npm run release:bundle
 ```
 
 The offline suite covers routing, session numbering, concurrent ownership, keyboard
-selection/deletion, auto-mode and restart flags, direct command dispatch, background
+selection/deletion, configuration continuity, auto-mode and restart flags, direct command dispatch, background
 update state, installer checksums/reinstallation, real pseudoconsole behavior,
 credential handling, MCP interoperability, agents, batch cancellation and grading.
 
-Optional live checks consume normal Claude usage:
+Live integration checks use isolated wrapper state and synthetic conversations:
 
 ```powershell
 npm run smoke
 npm run smoke:local
 npm run smoke:terminal
+npm run smoke:rendering
+npm run smoke:rendering -- --fullscreen
 ```
 
-`smoke:local` checks native result records for zero model turns, zero API time and
-zero model cost. Live tests use isolated wrapper state and synthetic conversations. They do not
-modify your ordinary wrapper profiles. Native history retains its normal behavior.
+`smoke` performs authenticated model and MCP checks and consumes normal Claude usage.
+The local-command and rendering checks validate native behavior without requesting
+model responses. These tests do not alter ordinary wrapper profiles; native
+conversation history follows Claude's retention behavior.
 Use `npm run smoke:terminal -- --with-update` to include a real official Claude
 update; that optional check updates the installed engine.
 

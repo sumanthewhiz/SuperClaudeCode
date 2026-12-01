@@ -4,10 +4,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
+import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import { InputRouter } from '../dist/input-router.js';
-import { PickerState } from '../dist/session-picker.js';
-import { NativeTerminal } from '../dist/terminal-host.js';
+import { PickerState, pickSession } from '../dist/session-picker.js';
+import { NativeTerminal, TerminalOutput } from '../dist/terminal-host.js';
+import { TerminalKeys } from '../dist/terminal-keys.js';
 import { fixture, cli, project } from './helpers.mjs';
+import { readScreen, screenEnvironment } from './screen-helpers.mjs';
 
 test('local slash controls are intercepted but ordinary prompts and namespaced skills pass unchanged', () => {
   const router = new InputRouter();
@@ -41,6 +45,98 @@ test('the managed terminal preserves native command discovery and autocomplete i
   assert.equal(Buffer.concat(events.map((event) => event.data)).toString(), keys.toString());
 });
 
+test('native input is forwarded immediately, including standalone Esc and split escape sequences', () => {
+  const router = new InputRouter(false);
+  for (const input of ['\x1b', '[A', '\x1b[200~', 'pasted text', '\x1b[201~', '\x1b[27u', '\r']) {
+    const data = Buffer.from(input);
+    assert.deepEqual(router.feed(data), [{ type: 'input', data }]);
+  }
+});
+
+test('terminal output preserves fragmented Unicode and complete control sequences', () => {
+  const decoder = new TerminalOutput();
+  const source = Buffer.from(
+    'hello \u{1f642}\x1b[?9001h\x1b[?1049h\x1b[4;12Htext\x1b]8;;https://example.invalid\x1b\\link\x1b]8;;\x1b\\',
+  );
+  const actual = Buffer.concat([...source].map((byte) => decoder.feed(Buffer.from([byte]))));
+  assert.equal(actual.toString(), source.toString().replace('\x1b[?9001h', ''));
+  assert.equal(decoder.alternateScreen, true);
+  assert.equal(decoder.feed(Buffer.from('a\x1b[12;')).toString(), 'a');
+  assert.equal(decoder.feed(Buffer.from('4H')).toString(), '\x1b[12;4H');
+  decoder.feed(Buffer.from('\x1b[?1049l'));
+  assert.equal(decoder.alternateScreen, false);
+});
+
+test('picker keys distinguish Esc, split arrows, enhanced keyboards and pasted text', () => {
+  const keys = new TerminalKeys();
+  assert.deepEqual(keys.feed(Buffer.from('\x1b')), []);
+  assert.deepEqual(keys.feed(Buffer.from('[B')), ['down']);
+  assert.deepEqual(keys.flushEscape(), []);
+  keys.feed(Buffer.from('\x1b'));
+  assert.deepEqual(keys.flushEscape(), ['escape']);
+  assert.deepEqual(keys.feed(Buffer.from('\x1b[27u\x1b[27;1:3u\x1b[27;1;27~')), [
+    'escape',
+    'escape',
+  ]);
+  assert.deepEqual(keys.feed(Buffer.from('\x1b[27;1;27;1;0;1_')), ['escape']);
+  assert.deepEqual(keys.feed(Buffer.from('\x1b[200~xy')), []);
+  assert.deepEqual(keys.feed(Buffer.from('y\x1b[201~\r')), ['return']);
+});
+
+function pickerStreams() {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  output.columns = 80;
+  output.rows = 24;
+  let contents = '';
+  output.on('data', (data) => {
+    contents += data;
+  });
+  return { input, output, contents: () => contents };
+}
+
+test('Esc closes a picker that is still loading without a later blank-screen redraw', async () => {
+  const io = pickerStreams();
+  let loaded;
+  const rows = new Promise((resolve) => {
+    loaded = resolve;
+  });
+  const picker = pickSession({ list: () => rows }, undefined, undefined, io);
+  io.input.write('\x1b');
+  assert.equal(await picker, undefined);
+  const closed = io.contents();
+  loaded([]);
+  await sleep(20);
+  assert.equal(io.contents(), closed);
+  assert.equal(io.input.listenerCount('data'), 0);
+});
+
+test('cancelling during confirmed deletion does not redraw a closed picker', async () => {
+  const io = pickerStreams();
+  let deleted;
+  const deletion = new Promise((resolve) => {
+    deleted = resolve;
+  });
+  const picker = pickSession(
+    {
+      list: async () => [{ id: 'old', name: 'Old session', status: 'completed', cwd: 'C:\\src' }],
+      deleteInactive: () => deletion,
+    },
+    undefined,
+    undefined,
+    io,
+  );
+  await sleep(10);
+  io.input.write('xy');
+  io.input.write('\x1b[27u');
+  assert.equal(await picker, undefined);
+  const closed = io.contents();
+  deleted();
+  await sleep(20);
+  assert.equal(io.contents(), closed);
+  assert.equal(io.input.listenerCount('data'), 0);
+});
+
 test('pasted multiline controls never execute locally; a submitted single-line command does', () => {
   const router = new InputRouter();
   const paste = Buffer.from('\x1b[200~/scc auto on\r\nexample\x1b[201~\r');
@@ -71,6 +167,49 @@ async function until(predicate, timeout = 15000) {
   }
   throw new Error('Timed out waiting for the terminal state.');
 }
+
+test(
+  'the Windows relay preserves the cursor column across native line feeds',
+  { skip: process.platform !== 'win32', timeout: 20000 },
+  async (t) => {
+    const f = await fixture(t);
+    const screen = screenEnvironment(f.root);
+    const module = pathToFileURL(path.join(project, 'dist', 'terminal-host.js')).href;
+    const code = `import {TerminalOutput} from ${JSON.stringify(module)};
+process.stdout.write(new TerminalOutput().feed(Buffer.from('\\x1b[2J\\x1b[H\\x1b[2;3HA\\nB')));
+setInterval(() => {}, 1000);`;
+    const terminal = new NativeTerminal(
+      { command: process.execPath, prefixArgs: [], source: process.execPath },
+      [
+        path.join(project, 'test', 'fixtures', 'screen-driver.mjs'),
+        '--input-type=module',
+        '-e',
+        code,
+      ],
+      f.cwd,
+      { ...f.env, ...screen },
+      80,
+      24,
+    );
+    terminal.on('data', () => {});
+    try {
+      let state;
+      await until(async () => {
+        try {
+          state = await readScreen(screen);
+        } catch (error) {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        }
+        return state.lines[1]?.[2] === 'A';
+      });
+      assert.equal(state.lines[2], '   B', state.lines.join('\n'));
+    } finally {
+      terminal.stop();
+      await terminal.exited;
+    }
+  },
+);
 
 test(
   'terminal host supplies real TTY handles and preserves quoted Unicode arguments',

@@ -10,13 +10,14 @@ import { mergeProfile, readProject } from './project.js';
 import { resolveClaude, runInherited } from './process.js';
 import type { Executable, ProcessResult } from './process.js';
 import { profileSchema, sessionSchema } from './schema.js';
-import type { Profile, Session } from './schema.js';
+import type { Profile, Session, SessionConfiguration } from './schema.js';
 import type { SessionStore } from './sessions.js';
 import type { ConfigStore } from './storage.js';
 import { defaultGithubServer, githubToken } from './github.js';
+import { launchSettings, nativeSettings, withoutNativeArguments } from './session-config.js';
 
 const MCP_PATH = '<generated-mcp-config>';
-const HOOKS_PATH = '<generated-monitor-config>';
+const HOOKS_PATH = '<generated-session-settings>';
 
 export interface LaunchOptions {
   workspace?: string;
@@ -67,6 +68,8 @@ export interface LaunchPlan {
   hooksConfigIndex?: number;
   projectConfig?: string;
   builtinGithub: boolean;
+  configuration: SessionConfiguration;
+  settings?: Record<string, unknown>;
 }
 
 function validateNativeArgs(args: string[]): void {
@@ -100,8 +103,6 @@ export class Launcher {
   ) {}
 
   async plan(options: LaunchOptions): Promise<LaunchPlan> {
-    const raw = options.rawArgs || [];
-    validateNativeArgs(raw);
     if (options.cwd && options.workspace)
       throw new UserError('Choose --cwd or --workspace, not both.');
     if (options.resume && options.continue)
@@ -132,34 +133,89 @@ export class Launcher {
         throw new UserError('No wrapper session exists in this workspace to continue.');
       workspaceName = previous.workspace;
     }
+    const saved = previous ? await this.sessions.configuration(previous.id) : undefined;
+    const useSavedProfile = Boolean(
+      saved && options.profile === undefined && options.config === undefined,
+    );
+    const requested = options;
+    options = {
+      ...saved?.options,
+      ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)),
+    };
+    let raw = options.rawArgs || [];
+    validateNativeArgs(raw);
     const projectFile = options.config ?? previous?.projectConfig;
-    const project = projectFile ? await readProject(projectFile) : undefined;
+    const project = projectFile && !useSavedProfile ? await readProject(projectFile) : undefined;
     const profileName =
       options.profile ??
       previous?.profile ??
       project?.profile ??
       workspace?.profile ??
       config.defaultProfile;
-    const profile = mergeProfile(
-      structuredClone(getProfile(config, profileName)),
-      project?.settings || {},
-    );
+    const profile = useSavedProfile
+      ? structuredClone(saved!.profile)
+      : mergeProfile(structuredClone(getProfile(config, profileName)), project?.settings || {});
     if (options.agent) profile.agent = options.agent;
     if (options.model) profile.model = options.model;
     if (options.effort) profile.effort = options.effort;
-    if (options.permissionMode || previous?.permissionMode)
+    if (options.permissionMode || (!useSavedProfile && previous?.permissionMode))
       profile.permissionMode = options.permissionMode || previous!.permissionMode!;
     if (options.strictMcp !== undefined) profile.strictMcp = options.strictMcp;
     if (options.monitor !== undefined) profile.monitoring = options.monitor;
     profileSchema.parse(profile);
+    if (requested.rawArgs === undefined && saved) {
+      const replaced: string[] = [];
+      if (requested.model !== undefined) replaced.push('--model');
+      if (requested.effort !== undefined) replaced.push('--effort');
+      if (requested.permissionMode !== undefined)
+        replaced.push('--permission-mode', '--dangerously-skip-permissions');
+      if (requested.tools !== undefined) replaced.push('--tools');
+      if (requested.allowedTools !== undefined) replaced.push('--allowedTools');
+      if (requested.disallowedTools !== undefined) replaced.push('--disallowedTools');
+      if (requested.addDir !== undefined) replaced.push('--add-dir');
+      raw = withoutNativeArguments(raw, replaced);
+    }
     const print = options.print === true || raw.includes('-p') || raw.includes('--print');
     const hasGithub = Object.hasOwn(profile.mcpServers, 'github');
     const useGithub = options.github ?? (profile.github && (!print || hasGithub));
     const builtinGithub = useGithub && !hasGithub;
-    if (builtinGithub) profile.mcpServers.github = defaultGithubServer();
-    if (!useGithub) delete profile.mcpServers.github;
     const integration =
       options.plugins !== false && (options.integration ?? (!print && profile.bundledPlugin));
+    const agentDefinition = profile.agent
+      ? useSavedProfile && requested.agent === undefined
+        ? saved!.agentDefinition
+        : { ...config.agents, ...project?.agents }[profile.agent]
+      : undefined;
+    if (profile.agent && !agentDefinition)
+      throw new UserError(`Unknown agent "${profile.agent}". Run scc agent list.`);
+    const settings =
+      requested.rawArgs !== undefined ? await nativeSettings(raw, cwd) : saved?.settings;
+    const rawSettings = raw.some((arg) => arg.split('=')[0] === '--settings');
+    if (profile.monitoring && rawSettings)
+      throw new UserError('Use --monitor or native --settings, not both.');
+    raw = withoutNativeArguments(raw, ['--settings']);
+    const configuration: SessionConfiguration = {
+      version: 1,
+      runId: randomUUID(),
+      profile: structuredClone(profile),
+      ...(agentDefinition ? { agentDefinition: structuredClone(agentDefinition) } : {}),
+      ...(settings ? { settings: structuredClone(settings) } : {}),
+      ...(saved?.permissions ? { permissions: structuredClone(saved.permissions) } : {}),
+      options: {
+        github: useGithub,
+        plugins: options.plugins !== false,
+        integration,
+        ...(options.tools !== undefined ? { tools: options.tools } : {}),
+        ...(options.allowedTools !== undefined ? { allowedTools: [...options.allowedTools] } : {}),
+        ...(options.disallowedTools !== undefined
+          ? { disallowedTools: [...options.disallowedTools] }
+          : {}),
+        ...(options.addDir !== undefined ? { addDir: [...options.addDir] } : {}),
+        rawArgs: raw.filter((arg) => arg !== '-p' && arg !== '--print'),
+      },
+    };
+    if (builtinGithub) profile.mcpServers.github = defaultGithubServer();
+    if (!useGithub) delete profile.mcpServers.github;
     if (options.integration && options.plugins === false) {
       throw new UserError('--integration and --no-plugins cannot be combined.');
     }
@@ -167,9 +223,6 @@ export class Launcher {
       throw new UserError(
         'Detailed monitoring needs a persistent session. Omit --monitor or --ephemeral.',
       );
-    }
-    if (profile.monitoring && raw.some((arg) => arg.split('=')[0] === '--settings')) {
-      throw new UserError('Use --monitor or native --settings, not both.');
     }
     if (integration) {
       if (Object.hasOwn(profile.mcpServers, 'superclaude')) {
@@ -213,10 +266,12 @@ export class Launcher {
     if (profile.model) args.push('--model', profile.model);
     if (profile.effort) args.push('--effort', profile.effort);
     if (profile.agent) {
-      const agents = { ...config.agents, ...project?.agents };
-      const agent = agents[profile.agent];
-      if (!agent) throw new UserError(`Unknown agent "${profile.agent}". Run scc agent list.`);
-      args.push('--agents', JSON.stringify({ [profile.agent]: agent }), '--agent', profile.agent);
+      args.push(
+        '--agents',
+        JSON.stringify({ [profile.agent]: agentDefinition }),
+        '--agent',
+        profile.agent,
+      );
     }
     if (profile.systemPromptFile) {
       args.push('--append-system-prompt-file', await readableFile(profile.systemPromptFile));
@@ -226,7 +281,8 @@ export class Launcher {
       args.push('--mcp-config', MCP_PATH);
     }
     if (profile.strictMcp) args.push('--strict-mcp-config');
-    if (profile.monitoring) {
+    const sessionSettings = launchSettings(configuration);
+    if (profile.monitoring || sessionSettings) {
       hooksConfigIndex = args.length + 1;
       args.push('--settings', HOOKS_PATH);
     }
@@ -263,8 +319,10 @@ export class Launcher {
       args,
       mcpConfigIndex,
       hooksConfigIndex,
-      projectConfig: project?.file,
+      projectConfig: project?.file ?? (useSavedProfile ? previous?.projectConfig : undefined),
       builtinGithub,
+      configuration,
+      settings: sessionSettings,
     };
   }
 
@@ -340,7 +398,8 @@ export class Launcher {
           args[plan.mcpConfigIndex] = file;
         }
         if (plan.hooksConfigIndex !== undefined) {
-          const file = path.join(runtime, 'monitor.json');
+          const file = path.join(runtime, 'settings.json');
+          const settings = structuredClone(plan.settings || {});
           const hook = {
             type: 'command',
             command: '"${SUPERCLAUDE_NODE}" "${SUPERCLAUDE_EVENT_SCRIPT}"',
@@ -357,7 +416,13 @@ export class Launcher {
               'SessionEnd',
             ].map((event) => [event, [{ hooks: [hook] }]]),
           );
-          await writeFile(file, JSON.stringify({ hooks }), { encoding: 'utf8', mode: 0o600 });
+          if (plan.profile.monitoring) {
+            const existing = z.record(z.string(), z.array(z.unknown())).parse(settings.hooks || {});
+            for (const [event, entries] of Object.entries(hooks))
+              existing[event] = [...(existing[event] || []), ...entries];
+            settings.hooks = existing;
+          }
+          await writeFile(file, JSON.stringify(settings), { encoding: 'utf8', mode: 0o600 });
           args[plan.hooksConfigIndex] = file;
         }
       }
@@ -386,6 +451,7 @@ export class Launcher {
           launches: (latest?.launches ?? 0) + 1,
         };
         await this.sessions.save(record);
+        await this.sessions.saveConfiguration(plan.id, plan.configuration);
       }
       if (process.stderr.isTTY && !plan.print) {
         if (this.runner === runInherited) {
@@ -405,8 +471,11 @@ export class Launcher {
         SUPERCLAUDE_ENTRY: entryPath,
         SUPERCLAUDE_NODE: process.execPath,
         SUPERCLAUDE_COMMAND_SCRIPT: path.join(bundledPluginPath, 'scripts', 'local-command.cjs'),
+        SUPERCLAUDE_UPDATE_FILE: path.join(this.config.home, 'engine-update.json'),
         SUPERCLAUDE_EVENT_SCRIPT: path.join(bundledPluginPath, 'scripts', 'event.cjs'),
         SUPERCLAUDE_SESSION_ID: plan.id || '',
+        SUPERCLAUDE_RUN_ID: plan.configuration.runId,
+        SUPERCLAUDE_SESSION_EFFORT: plan.profile.effort || '',
         SUPERCLAUDE_PROFILE: plan.profileName,
         SUPERCLAUDE_WORKSPACE: plan.workspace || '',
         SUPERCLAUDE_PROJECT_CONFIG: plan.projectConfig || '',
@@ -418,6 +487,7 @@ export class Launcher {
           sessionId: plan.id,
           permissionMode: plan.profile.permissionMode,
           model: plan.profile.model || 'Claude default',
+          effort: plan.profile.effort || null,
           agent: plan.profile.agent || null,
           mcpServers: Object.keys(plan.profile.mcpServers),
           plugins: args.filter((argument) => argument === '--plugin-dir').length,
@@ -427,6 +497,9 @@ export class Launcher {
     } finally {
       try {
         if (record) {
+          const latestConfiguration = await this.sessions.configuration(record.id);
+          if (latestConfiguration)
+            record.permissionMode = latestConfiguration.profile.permissionMode;
           if (result && (result.code === 0 || result.code === 130)) delete record.namePending;
           record.exitCode = result?.code ?? 1;
           record.status =

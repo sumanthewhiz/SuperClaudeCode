@@ -135,6 +135,167 @@ test('resume reuses ID and saved cwd, increments launches, and honors renamed se
   assert.equal((await f.sessions.list())[0].launches, 2);
 });
 
+test('fresh resumes retain the effective session configuration instead of rereading changed defaults', async (t) => {
+  const f = await setup(t);
+  await f.manager.createAgent('reviewer', {
+    description: 'Review',
+    prompt: 'Original review instructions.',
+    tools: ['Read'],
+  });
+  await f.manager.setProfile('default', {
+    model: 'sonnet',
+    effort: 'high',
+    permissionMode: 'auto',
+    agent: 'reviewer',
+    strictMcp: true,
+  });
+  await f.manager.addMcp('local', {
+    command: 'original-server',
+    env: { SETTING: 'original-setting' },
+  });
+  await f.launcher.launch({
+    cwd: f.cwd,
+    print: true,
+    model: 'opus',
+    tools: 'Read,Glob',
+    allowedTools: ['Read'],
+    disallowedTools: ['Bash'],
+    addDir: [f.root],
+    rawArgs: ['--setting-sources', ''],
+    github: false,
+    integration: true,
+  });
+  const [session] = await f.sessions.list();
+  await f.store.update((config) => {
+    config.profiles.default.model = 'haiku';
+    config.profiles.default.effort = 'low';
+    config.profiles.default.permissionMode = 'default';
+    config.profiles.default.strictMcp = false;
+    config.profiles.default.mcpServers.local = { command: 'changed-server' };
+    config.agents.reviewer.prompt = 'Changed review instructions.';
+  });
+  const fresh = new Launcher(f.store, f.sessions);
+  const plan = await fresh.plan({ resume: session.id, print: true });
+  assert.equal(plan.profile.model, 'opus');
+  assert.equal(plan.profile.effort, 'high');
+  assert.equal(plan.profile.permissionMode, 'auto');
+  assert.equal(plan.profile.strictMcp, true);
+  assert.equal(plan.profile.mcpServers.local.command, 'original-server');
+  assert.ok(!plan.profile.mcpServers.github);
+  assert.equal(plan.args[plan.args.indexOf('--tools') + 1], 'Read,Glob');
+  assert.equal(plan.args[plan.args.indexOf('--allowedTools') + 1], 'Read');
+  assert.equal(plan.args[plan.args.indexOf('--disallowedTools') + 1], 'Bash');
+  assert.equal(plan.args[plan.args.indexOf('--add-dir') + 1], f.root);
+  assert.equal(plan.args[plan.args.indexOf('--setting-sources') + 1], '');
+  assert.equal(
+    JSON.parse(plan.args[plan.args.indexOf('--agents') + 1]).reviewer.prompt,
+    'Original review instructions.',
+  );
+  assert.ok(plan.args.includes('--plugin-dir'));
+  assert.doesNotMatch(
+    JSON.stringify(await f.sessions.list()),
+    /original-setting|Original review instructions/,
+  );
+  const overridden = await fresh.plan({
+    resume: session.id,
+    print: true,
+    model: 'haiku',
+    effort: 'low',
+  });
+  assert.equal(overridden.profile.model, 'haiku');
+  assert.equal(overridden.profile.effort, 'low');
+  assert.equal(overridden.profile.mcpServers.local.command, 'original-server');
+});
+
+test('native settings and live configuration survive process changes without stale writes', async (t) => {
+  const f = await setup(t);
+  const settings = path.join(f.root, 'native.json');
+  await writeFile(settings, JSON.stringify({ theme: 'dark', permissions: { deny: ['Write'] } }));
+  await f.launcher.launch({
+    cwd: f.cwd,
+    print: true,
+    rawArgs: [
+      '--settings',
+      settings,
+      '--model',
+      'opus',
+      '--permission-mode',
+      'plan',
+      '--effort',
+      'high',
+    ],
+  });
+  const [session] = await f.sessions.list();
+  const original = await f.sessions.configuration(session.id);
+  await writeFile(settings, JSON.stringify({ theme: 'light' }));
+  assert.equal(
+    await f.sessions.captureConfiguration(session.id, original.runId, {
+      model: 'claude-sonnet-5-5',
+      permissionMode: 'auto',
+      effort: 'max',
+      permissions: { allow: ['Read'], deny: [], ask: ['Bash'], additionalDirectories: [f.root] },
+    }),
+    true,
+  );
+  const resumed = await f.launcher.plan({ resume: session.id, print: true });
+  assert.equal(resumed.profile.model, 'claude-sonnet-5-5');
+  assert.equal(resumed.profile.permissionMode, 'auto');
+  assert.equal(resumed.profile.effort, 'max');
+  assert.equal(resumed.settings.theme, 'dark');
+  assert.deepEqual(resumed.settings.permissions, {
+    allow: ['Read'],
+    deny: ['Write'],
+    ask: ['Bash'],
+    additionalDirectories: [f.root],
+  });
+  assert.ok(!resumed.configuration.options.rawArgs.includes('--model'));
+  await f.launcher.launch({ resume: session.id, print: true });
+  assert.equal(
+    await f.sessions.captureConfiguration(session.id, original.runId, {
+      permissionMode: 'default',
+    }),
+    false,
+  );
+  assert.equal((await f.sessions.configuration(session.id)).profile.permissionMode, 'auto');
+  await f.sessions.forget(session.id);
+  assert.equal(await f.sessions.configuration(session.id), undefined);
+});
+
+test('forgetting a session cannot leave a configuration recreated by a late checkpoint', async (t) => {
+  const f = await setup(t);
+  await f.launcher.launch({ cwd: f.cwd, print: true, model: 'opus' });
+  const [session] = await f.sessions.list();
+  const saved = await f.sessions.configuration(session.id);
+  await Promise.all([
+    f.sessions.captureConfiguration(session.id, saved.runId, { permissionMode: 'auto' }),
+    f.sessions.forget(session.id),
+  ]);
+  assert.equal(await f.sessions.configuration(session.id), undefined);
+  await assert.rejects(f.sessions.read(session.id), { code: 'ENOENT' });
+});
+
+test('explicit launch overrides replace conflicting saved native arguments', async (t) => {
+  const f = await setup(t);
+  await f.launcher.launch({
+    cwd: f.cwd,
+    print: true,
+    rawArgs: ['--model', 'sonnet', '--effort=high', '--tools', 'Read', 'Glob'],
+  });
+  const [session] = await f.sessions.list();
+  const overridden = await f.launcher.plan({
+    resume: session.id,
+    print: true,
+    model: 'opus',
+    effort: 'low',
+    tools: 'Read',
+  });
+  assert.equal(overridden.args.filter((item) => item === '--model').length, 1);
+  assert.equal(overridden.args[overridden.args.indexOf('--model') + 1], 'opus');
+  assert.equal(overridden.args[overridden.args.indexOf('--effort') + 1], 'low');
+  assert.equal(overridden.args[overridden.args.indexOf('--tools') + 1], 'Read');
+  assert.ok(!overridden.args.includes('Glob'));
+});
+
 test('default titles are numbered without changing custom or renamed titles or reusing numbers', async (t) => {
   const names = [];
   const f = await setup(t, async (_target, args) => {

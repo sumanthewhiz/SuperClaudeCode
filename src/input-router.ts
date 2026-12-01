@@ -208,7 +208,7 @@ export class InputRouter {
       else this.token(value);
     }
     this.flushOutput();
-    return this.events;
+    return this.interceptLocalCommands ? this.events : [{ type: 'input', data }];
   }
 }
 

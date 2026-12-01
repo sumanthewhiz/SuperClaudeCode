@@ -10,16 +10,24 @@ import { supportsLocalCommands } from '../dist/process.js';
 import { atomicJson } from '../dist/storage.js';
 import { fixture, cli, project } from './helpers.mjs';
 
-test('all management commands terminate in local code; AI skills and native commands pass through', async () => {
-  let handler;
+function commandHooks() {
+  const handlers = {};
   register((name, callback) => {
-    assert.equal(name, 'command.run');
-    handler = callback;
+    handlers[name] = callback;
   });
+  return handlers;
+}
+
+test('all management commands terminate in local code; AI skills and native commands pass through', async () => {
+  const handler = commandHooks()['command.run'];
   const invocations = [];
   const api = {
     session: { surfaces: async () => [] },
-    env: { get: async (name) => (name === 'SUPERCLAUDE_NODE' ? 'node.exe' : 'local-command.cjs') },
+    state: { get: async () => ({ value: 'default' }) },
+    env: {
+      get: async (name) =>
+        ({ SUPERCLAUDE_NODE: 'node.exe', SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs' })[name],
+    },
     process: {
       run: async (argv) => {
         invocations.push(argv);
@@ -71,15 +79,16 @@ test('all management commands terminate in local code; AI skills and native comm
 });
 
 test('terminal controls finish the local command before closing its native process', async () => {
-  let handler;
-  register((_name, callback) => {
-    handler = callback;
-  });
+  const handler = commandHooks()['command.run'];
   let deferred;
   let invoked = false;
   const notices = [];
   const api = {
-    env: { get: async (name) => (name === 'SUPERCLAUDE_NODE' ? 'node.exe' : 'local-command.cjs') },
+    env: {
+      get: async (name) =>
+        ({ SUPERCLAUDE_NODE: 'node.exe', SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs' })[name],
+    },
+    state: { get: async () => ({ value: 'default' }) },
     session: { surfaces: async () => ['terminal'] },
     clock: {
       after: (_delay, callback) => {
@@ -110,6 +119,156 @@ test('terminal controls finish the local command before closing its native proce
   });
   await deferred();
   assert.deepEqual(notices, ['The controller is unavailable']);
+});
+
+test('auto mode uses live native state and does not dispatch an unnecessary restart', async () => {
+  const handler = commandHooks()['command.run'];
+  let actual = 'auto';
+  const api = {
+    env: {
+      get: async (name) =>
+        ({ SUPERCLAUDE_NODE: 'node.exe', SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs' })[name],
+    },
+    state: {
+      get: async (reference) => {
+        assert.deepEqual(reference, { plugin: 'engine', key: 'mode' });
+        return { value: actual };
+      },
+    },
+    process: {
+      run: () => {
+        throw new Error('An unchanged mode must not dispatch.');
+      },
+    },
+    clock: {
+      after: () => {
+        throw new Error('An unchanged mode must not schedule a restart.');
+      },
+    },
+  };
+  const on = await handler(api, { command: 'scc:auto', args: 'on' }, () => {});
+  assert.match(on.text, /already on/);
+  assert.equal(on.isTextDisplayOnly, true);
+  actual = 'default';
+  assert.match(
+    (await handler(api, { command: 'scc:auto', args: 'off' }, () => {})).text,
+    /already off/,
+  );
+});
+
+test('background updates announce completion and failure once, without submitting a prompt', async () => {
+  const hooks = commandHooks();
+  let update = { id: randomUUID(), status: 'running' };
+  let tick;
+  let schedules = 0;
+  let cancellations = 0;
+  const notices = [];
+  const logs = [];
+  const api = {
+    env: {
+      get: async (name) =>
+        ({
+          SUPERCLAUDE_NODE: 'node.exe',
+          SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs',
+          SUPERCLAUDE_UPDATE_FILE: 'update.json',
+        })[name],
+    },
+    fs: { read: async () => JSON.stringify(update) },
+    clock: {
+      every: (_delay, callback) => {
+        tick = callback;
+        schedules++;
+        return {
+          cancel: () => {
+            cancellations++;
+          },
+        };
+      },
+    },
+    process: {
+      run: async () => ({ exitCode: 0, stdout: 'Background update started', stderr: '' }),
+    },
+    ui: { log: (text) => logs.push(text), toast: (text) => notices.push(text) },
+    session: { version: async () => ({ version: '2.1.333' }) },
+  };
+  await hooks['session.start'](api, { isInteractive: true }, () => {});
+  assert.equal(schedules, 1, 'A resumed terminal must follow an already-running update.');
+  await hooks['command.run'](api, { command: 'scc:update', args: '' }, () => {});
+  assert.equal(schedules, 1);
+  update = { ...update, status: 'ready', version: '2.1.334' };
+  await tick();
+  await tick();
+  assert.equal(logs.length, 1);
+  assert.equal(notices.length, 1);
+  assert.match(logs[0], /2\.1\.334.*scc:restart/);
+  assert.equal(cancellations, 1);
+  update = { id: randomUUID(), status: 'running' };
+  await hooks['command.run'](api, { command: 'scc:update', args: '' }, () => {});
+  update = { ...update, status: 'failed', error: 'Download unavailable' };
+  await tick();
+  assert.equal(logs.length, 2);
+  assert.match(logs[1], /failed.*Download unavailable/);
+  update = { id: randomUUID(), status: 'ready', version: '2.1.332' };
+  await hooks['session.start'](api, { isInteractive: true }, () => {});
+  assert.equal(logs.length, 2, 'An already-applied or older update must not be announced again.');
+});
+
+test('native execution settings are captured without model calls or copying managed rules', async () => {
+  const hooks = commandHooks();
+  const id = randomUUID();
+  const variables = {
+    SUPERCLAUDE_NODE: 'node.exe',
+    SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs',
+    SUPERCLAUDE_SESSION_ID: id,
+    SUPERCLAUDE_RUN_ID: randomUUID(),
+    SUPERCLAUDE_SESSION_EFFORT: 'high',
+  };
+  const captured = [];
+  const api = {
+    env: { get: async (name) => variables[name] },
+    session: { id: async () => id, model: async () => 'claude-sonnet-5-5' },
+    state: {
+      get: async ({ key }) => ({
+        value:
+          key === 'mode'
+            ? 'auto'
+            : {
+                rules: [
+                  { source: 'session', behavior: 'allow', rule: 'Read' },
+                  { source: 'policy', behavior: 'deny', rule: 'ManagedRule' },
+                  { source: 'engine', behavior: 'deny', rule: 'InternalRule' },
+                ],
+                directories: [{ source: 'command', path: 'C:\\shared' }],
+              },
+      }),
+    },
+    process: {
+      run: async (args) => {
+        assert.equal(args[2], '_capture');
+        captured.push(JSON.parse(args[3]));
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    },
+  };
+  await hooks['session.start'](api, { isInteractive: true }, () => ({}));
+  assert.deepEqual(captured[0], {
+    model: 'claude-sonnet-5-5',
+    permissionMode: 'auto',
+    effort: 'high',
+    permissions: { allow: ['Read'], deny: [], ask: [], additionalDirectories: ['C:\\shared'] },
+  });
+  await hooks['session.end'](api, {}, () => ({}));
+  assert.equal(captured.length, 1, 'Unchanged settings should not cause repeated writes.');
+  await hooks['command.run'](api, { command: 'effort', args: '' }, () => ({
+    text: 'Set effort level to max (this session only): Deep reasoning',
+  }));
+  assert.equal(captured.at(-1).effort, 'max');
+  await hooks['command.run'](api, { command: 'effort', args: 'low' }, () => ({ ref: 1 }));
+  assert.equal(
+    captured.at(-1).effort,
+    'low',
+    'Interactive native commands may return before rendering their result.',
+  );
 });
 
 test('configuration argument parsing preserves Windows paths and never evaluates shell syntax', () => {

@@ -1,10 +1,11 @@
-import { emitKeypressEvents } from 'node:readline';
-import type { Key } from 'node:readline';
 import pc from 'picocolors';
 import type { Session } from './schema.js';
 import type { SessionStore } from './sessions.js';
 import { messageOf } from './errors.js';
 import { text } from './ui.js';
+import { listenTerminalKeys } from './terminal-keys.js';
+import type { TerminalKey } from './terminal-keys.js';
+import type { Readable, Writable } from 'node:stream';
 
 export class PickerState {
   index = 0;
@@ -43,10 +44,14 @@ export async function pickSession(
   store: SessionStore,
   currentId?: string,
   signal?: AbortSignal,
+  io: { input: Readable; output: Writable & { rows?: number; columns?: number } } = {
+    input: process.stdin,
+    output: process.stdout,
+  },
 ): Promise<string | undefined> {
-  const state = new PickerState(await store.list(), currentId);
-  const input = process.stdin;
-  const output = process.stdout;
+  let state = new PickerState([], currentId);
+  let loaded = false;
+  const { input, output } = io;
   const pageSize = Math.max(3, Math.min(15, (output.rows || 24) - 10));
   const render = (): void => {
     const width = Math.max(30, (output.columns || 100) - 2);
@@ -64,7 +69,7 @@ export async function pickSession(
       );
       output.write(`${index === state.index ? pc.cyan(line) : line}\n`);
     }
-    if (!state.rows.length) output.write('No saved sessions.\n');
+    if (!state.rows.length) output.write(loaded ? 'No saved sessions.\n' : 'Loading sessions...\n');
     if (state.selected) output.write(`\n${pc.dim(clip(state.selected.cwd))}\n`);
     output.write(
       `\n${state.rows.length ? state.index + 1 : 0}/${state.rows.length}  Up/Down or PgUp/PgDn | Enter resume | x delete | Esc cancel\n`,
@@ -81,22 +86,24 @@ export async function pickSession(
   return new Promise((resolve, reject) => {
     let busy = false;
     let done = false;
+    let stopKeys = (): void => {};
     const finish = (value?: string): void => {
       if (done) return;
       done = true;
-      input.removeListener('keypress', onKey);
+      stopKeys();
       signal?.removeEventListener('abort', onAbort);
       resolve(value);
     };
     const onAbort = (): void => finish();
-    const onKey = async (_value: string | undefined, key: Key): Promise<void> => {
-      if (busy || done) return;
-      if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
+    const onKey = async (key: TerminalKey): Promise<void> => {
+      if (done) return;
+      if (key === 'escape') {
         finish();
         return;
       }
+      if (busy || !loaded) return;
       if (state.confirming) {
-        if (key.name === 'y') {
+        if (key === 'y') {
           busy = true;
           const id = state.confirming;
           state.confirming = undefined;
@@ -110,27 +117,43 @@ export async function pickSession(
           }
           busy = false;
         } else state.confirming = undefined;
-      } else if (key.name === 'up') state.move(-1);
-      else if (key.name === 'down') state.move(1);
-      else if (key.name === 'pageup') state.move(-pageSize);
-      else if (key.name === 'pagedown') state.move(pageSize);
-      else if (key.name === 'home') state.move(-state.rows.length);
-      else if (key.name === 'end') state.move(state.rows.length);
-      else if (key.name === 'x') state.requestDelete();
-      else if (key.name === 'return' && state.selected) {
+      } else if (key === 'up') state.move(-1);
+      else if (key === 'down') state.move(1);
+      else if (key === 'pageup') state.move(-pageSize);
+      else if (key === 'pagedown') state.move(pageSize);
+      else if (key === 'home') state.move(-state.rows.length);
+      else if (key === 'end') state.move(state.rows.length);
+      else if (key === 'x') state.requestDelete();
+      else if (key === 'return' && state.selected) {
         finish(state.selected.id);
         return;
       }
-      render();
+      if (!done) render();
     };
     try {
-      emitKeypressEvents(input);
-      input.on('keypress', onKey);
+      stopKeys = listenTerminalKeys(input, onKey);
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) finish();
-      else render();
+      else {
+        render();
+        void store
+          .list()
+          .then((rows) => {
+            if (done) return;
+            state = new PickerState(rows, currentId);
+            loaded = true;
+            render();
+          })
+          .catch((error) => {
+            if (done) return;
+            done = true;
+            stopKeys();
+            signal?.removeEventListener('abort', onAbort);
+            reject(error);
+          });
+      }
     } catch (error) {
-      input.removeListener('keypress', onKey);
+      stopKeys();
       signal?.removeEventListener('abort', onAbort);
       reject(error);
     }

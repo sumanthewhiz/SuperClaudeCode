@@ -3,8 +3,9 @@ import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { isErrno, UserError } from './errors.js';
-import { sessionSchema } from './schema.js';
-import type { Session } from './schema.js';
+import { nativeSessionStateSchema, sessionConfigurationSchema, sessionSchema } from './schema.js';
+import type { NativeSessionState, Session, SessionConfiguration } from './schema.js';
+import { applyNativeState } from './session-config.js';
 import { atomicJson, readJson } from './storage.js';
 
 function isAlive(pid: number): boolean {
@@ -112,6 +113,67 @@ export class SessionStore {
     await atomicJson(this.file(session.id), sessionSchema.parse(session));
   }
 
+  private configurationFile(id: string): string {
+    sessionSchema.shape.id.parse(id);
+    return path.join(path.dirname(this.root), 'session-configs', `${id}.json`);
+  }
+
+  async configuration(id: string): Promise<SessionConfiguration | undefined> {
+    try {
+      return await readJson(this.configurationFile(id), sessionConfigurationSchema);
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return undefined;
+      throw error;
+    }
+  }
+
+  private async withConfiguration<T>(
+    id: string,
+    operation: (file: string) => Promise<T>,
+  ): Promise<T> {
+    const file = this.configurationFile(id);
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    const release = await lockfile.lock(file, {
+      realpath: false,
+      retries: { retries: 40, minTimeout: 25, maxTimeout: 100 },
+    });
+    try {
+      return await operation(file);
+    } finally {
+      await release();
+    }
+  }
+
+  async saveConfiguration(id: string, value: SessionConfiguration): Promise<void> {
+    await this.withConfiguration(id, (file) =>
+      atomicJson(file, sessionConfigurationSchema.parse(value)),
+    );
+  }
+
+  async captureConfiguration(
+    id: string,
+    runId: string,
+    state: NativeSessionState,
+  ): Promise<boolean> {
+    sessionSchema.shape.id.parse(id);
+    z.uuid().parse(runId);
+    const captured = nativeSessionStateSchema.parse(state);
+    if (!(await this.configuration(id))) return false;
+    return this.withConfiguration(id, async (file) => {
+      try {
+        await this.read(id);
+      } catch (error) {
+        if (isErrno(error, 'ENOENT')) return false;
+        throw error;
+      }
+      const current = await this.configuration(id);
+      if (!current || current.runId !== runId) return false;
+      applyNativeState(current, captured);
+      await atomicJson(file, sessionConfigurationSchema.parse(current));
+      return true;
+    });
+  }
+
   async lock(id: string): Promise<() => Promise<void>> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     try {
@@ -143,7 +205,10 @@ export class SessionStore {
     const session = await this.find(prefix);
     const release = await this.lock(session.id);
     try {
-      await rm(this.file(session.id));
+      await this.withConfiguration(session.id, async (file) => {
+        await rm(this.file(session.id));
+        await rm(file, { force: true });
+      });
     } finally {
       await release();
     }
@@ -156,7 +221,10 @@ export class SessionStore {
     try {
       if ((await this.read(session.id)).status === 'running')
         throw new UserError('Active sessions cannot be deleted.');
-      await rm(this.file(session.id));
+      await this.withConfiguration(session.id, async (file) => {
+        await rm(this.file(session.id));
+        await rm(file, { force: true });
+      });
       await rm(path.join(path.dirname(this.root), 'events', `${session.id}.jsonl`), {
         force: true,
       });

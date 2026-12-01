@@ -43,7 +43,7 @@ function pairs(values: string[], kind: string): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
-function append(value: string, previous: string[]): string[] {
+function append(value: string, previous: string[] = []): string[] {
   return [...previous, value];
 }
 
@@ -92,9 +92,9 @@ function launchOptions(command: Command): Command {
     .addOption(new Option('--output-format <format>').choices(['text', 'json', 'stream-json']))
     .option('--verbose', 'Enable native verbose output')
     .option('--tools <tools>', 'Native built-in tool selection; empty string disables built-ins')
-    .option('--allowed-tools <tools>', 'Native permission allow rule; repeatable', append, [])
-    .option('--disallowed-tools <tools>', 'Native permission deny rule; repeatable', append, [])
-    .option('--add-dir <path>', 'Additional native working directory; repeatable', append, [])
+    .option('--allowed-tools <tools>', 'Native permission allow rule; repeatable', append)
+    .option('--disallowed-tools <tools>', 'Native permission deny rule; repeatable', append)
+    .option('--add-dir <path>', 'Additional native working directory; repeatable', append)
     .option('--max-turns <count>', 'Native print-mode turn limit', Number)
     .option('--max-budget-usd <amount>', 'Native print-mode budget', Number)
     .option('--strict-mcp', 'Load only explicit MCP configurations, as enforced by Claude')
@@ -152,7 +152,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     .option('-c, --continue', 'Resume the latest wrapper session in this workspace')
     .option('--ephemeral', 'Do not persist this print-mode session in either application')
     .action(async (prompt: string | undefined, options: LaunchOptions) => {
-      process.exitCode = await launcher.launch({ ...options, prompt, rawArgs: nativeArgs });
+      process.exitCode = await launcher.launch({
+        ...options,
+        prompt,
+        rawArgs: split < 0 ? undefined : nativeArgs,
+      });
     });
   passthrough.add(chat);
 
@@ -433,7 +437,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
         ...options,
         resume: id,
         prompt,
-        rawArgs: nativeArgs,
+        rawArgs: split < 0 ? undefined : nativeArgs,
       });
     },
   );

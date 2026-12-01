@@ -49,7 +49,7 @@ export const permissionModeSchema = z.enum([
   'dontAsk',
   'auto',
 ]);
-export const effortSchema = z.enum(['low', 'medium', 'high', 'max']);
+export const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 
 export const agentSchema = z
   .object({
@@ -136,6 +136,50 @@ export const sessionSchema = z
     launches: z.number().int().positive(),
   })
   .strict();
+
+export const sessionPermissionsSchema = z
+  .object({
+    allow: z.array(z.string()).default([]),
+    deny: z.array(z.string()).default([]),
+    ask: z.array(z.string()).default([]),
+    additionalDirectories: z.array(text).default([]),
+  })
+  .strict();
+
+export const nativeSessionStateSchema = z
+  .object({
+    model: text.optional(),
+    permissionMode: permissionModeSchema.optional(),
+    effort: effortSchema.optional(),
+    permissions: sessionPermissionsSchema.optional(),
+  })
+  .strict();
+
+export const sessionConfigurationSchema = z
+  .object({
+    version: z.literal(1),
+    runId: z.uuid(),
+    profile: profileSchema,
+    agentDefinition: agentSchema.optional(),
+    settings: z.record(z.string(), z.unknown()).optional(),
+    permissions: sessionPermissionsSchema.optional(),
+    options: z
+      .object({
+        github: z.boolean().optional(),
+        plugins: z.boolean().optional(),
+        integration: z.boolean().optional(),
+        tools: z.string().optional(),
+        allowedTools: z.array(z.string()).optional(),
+        disallowedTools: z.array(z.string()).optional(),
+        addDir: z.array(text).optional(),
+        rawArgs: z.array(z.string()).default([]),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type SessionConfiguration = z.infer<typeof sessionConfigurationSchema>;
+export type NativeSessionState = z.infer<typeof nativeSessionStateSchema>;
 
 export type Profile = z.infer<typeof profileSchema>;
 export type Config = z.infer<typeof configSchema>;

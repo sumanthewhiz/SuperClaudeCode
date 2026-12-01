@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { NativeTerminal } from '../dist/terminal-host.js';
 import { SessionStore } from '../dist/sessions.js';
 import { ConfigStore } from '../dist/storage.js';
@@ -67,10 +68,16 @@ const seed = spawnSync(
     '',
     '--name',
     'Earlier local conversation',
+    '--model',
+    'sonnet',
+    '--effort',
+    'low',
     '/scc:help',
     '--',
     '--setting-sources',
     '',
+    '--settings',
+    settings,
     '--output-format',
     'json',
   ],
@@ -79,6 +86,7 @@ const seed = spawnSync(
 assert.equal(seed.status, 0, seed.stderr);
 const earlier = JSON.parse(seed.stdout);
 assert.equal(earlier.num_turns, 0);
+await writeFile(marker, '');
 const terminal = new NativeTerminal(
   { command: process.execPath, prefixArgs: [], source: process.execPath },
   [
@@ -91,6 +99,10 @@ const terminal = new NativeTerminal(
     'default',
     '--name',
     'SuperClaudeCode terminal verification',
+    '--model',
+    'opus',
+    '--effort',
+    'high',
     '/scc:auto on',
     '--',
     '--setting-sources',
@@ -123,11 +135,11 @@ const lifecycle = async () =>
     .map((line) => JSON.parse(line));
 const stops = async () => (await lifecycle()).filter((event) => event.event === 'Stop');
 const starts = async () => (await lifecycle()).filter((event) => event.event === 'SessionStart');
-const screenText = () =>
-  output
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+const plainScreen = (value) =>
+  stripVTControlCharacters(value)
     .replace(/[^a-z]/gi, '')
     .toLowerCase();
+const screenText = () => plainScreen(output);
 const sinceMode = (mode) => {
   const screen = screenText();
   const boundary = `native${mode}permissionmode`;
@@ -184,15 +196,28 @@ try {
   assert.ok(session);
   await wait(() => sinceMode('auto').includes('automodeon'));
   assert.equal((await sessions.read(session.id)).permissionMode, 'auto');
+  let noOpOffset = output.length;
+  await submit('/scc:auto on');
+  await wait(() => plainScreen(output.slice(noOpOffset)).includes('alreadyonnorestartneeded'));
+  assert.equal((await starts()).length, 2);
+  assert.equal((await sessions.read(session.id)).launches, 2);
   await submit('/scc:auto off');
   await wait(async () => (await starts()).length >= 3);
   await wait(() => sinceMode('default').includes('forshortcuts'));
   assert.ok(!sinceMode('default').includes('automodeon'));
   assert.equal((await sessions.read(session.id)).permissionMode, 'default');
+  noOpOffset = output.length;
+  await submit('/scc:auto off');
+  await wait(() => plainScreen(output.slice(noOpOffset)).includes('alreadyoffnorestartneeded'));
+  assert.equal((await starts()).length, 3);
+  assert.equal((await sessions.read(session.id)).launches, 3);
   assert.ok((await lifecycle()).every((event) => event.sessionId === session.id));
   console.log(
-    'PASS native auto on/off from a fresh conversation, same session and actual permission modes',
+    'PASS native auto on/off, live-mode no-ops without restart, and preserved conversation identity',
   );
+  await submit('/effort max');
+  await wait(async () => (await sessions.configuration(session.id))?.profile.effort === 'max');
+  assert.equal((await starts()).length, 3);
 
   await openPicker();
   terminal.write('x');
@@ -203,6 +228,7 @@ try {
   console.log('PASS native menu autocomplete, real picker, active deletion guard and cancellation');
 
   if (process.argv.includes('--with-update')) {
+    const notificationOffset = output.length;
     await submit('/scc:update');
     await wait(async () => Boolean(await readEngineUpdate(home)));
     assert.equal((await sessions.read(session.id)).status, 'running');
@@ -212,8 +238,11 @@ try {
       if (state?.status === 'failed') throw new Error(`Native update failed: ${state.error}`);
       return state?.status === 'ready';
     }, 180000);
+    await wait(() =>
+      plainScreen(output.slice(notificationOffset)).includes('claudecodeisreadyrunsccrestart'),
+    );
     console.log(
-      `PASS background official update to ${(await readEngineUpdate(home)).version}; conversation stayed active`,
+      `PASS background update to ${(await readEngineUpdate(home)).version}, visible ready notification, and uninterrupted conversation`,
     );
   }
   await submit('/scc:restart');
@@ -221,28 +250,77 @@ try {
   assert.equal((await starts()).at(-1).sessionId, session.id);
   assert.equal((await sessions.read(session.id)).permissionMode, 'default');
   assert.equal((await sessions.read(session.id)).name, session.name);
+  assert.equal((await sessions.configuration(session.id)).profile.effort, 'max');
   console.log('PASS native restart preserves the session ID, name and permission mode');
 
   await openPicker();
   terminal.write('\x1b[B\r');
   await wait(async () => (await starts()).at(-1)?.sessionId === earlier.session_id);
+  assert.match((await sessions.configuration(earlier.session_id)).profile.model, /sonnet/);
+  assert.equal((await sessions.configuration(earlier.session_id)).profile.effort, 'low');
   assert.notEqual((await sessions.read(session.id)).status, 'running');
   await openPicker();
   terminal.write('\x1b[B\r');
   await wait(async () => (await starts()).at(-1)?.sessionId === session.id);
   assert.equal((await sessions.read(session.id)).status, 'running');
   assert.notEqual((await sessions.read(earlier.session_id)).status, 'running');
+  assert.match((await sessions.configuration(session.id)).profile.model, /opus/);
+  assert.equal((await sessions.configuration(session.id)).profile.effort, 'max');
   assert.equal((await stops()).length, 0, 'A local command unexpectedly started an agent turn.');
   assert.ok(
     !output.includes('$.process.run'),
     'A restart leaked an aborted-command error into the conversation.',
   );
   console.log('PASS real session switching and return, without an agent response or Stop event');
+  const startsBeforeAuto = (await starts()).length;
+  await submit('/scc:auto on');
+  await wait(
+    async () =>
+      (await starts()).length > startsBeforeAuto &&
+      (await sessions.read(session.id)).permissionMode === 'auto' &&
+      (await sessions.configuration(session.id))?.profile.permissionMode === 'auto',
+  );
+  await wait(() => sinceMode('auto').includes('automodeon'));
+  await sleep(500);
   terminal.write('\x03');
   await sleep(500);
   terminal.write('\x03');
-  assert.ok([0, 130].includes((await terminal.exited).code));
+  const exit = await terminal.exited;
+  assert.ok(
+    [0, 130].includes(exit.code),
+    `Exit ${exit.code}: ${diagnostics}\n${output.slice(-2500)}`,
+  );
   console.log('PASS clean terminal shutdown');
+  const resumed = spawnSync(
+    process.execPath,
+    [
+      path.join(project, 'dist', 'cli.js'),
+      '--resume',
+      session.id,
+      '--print',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '/scc:status',
+    ],
+    { cwd: root, env: environment, encoding: 'utf8', timeout: 45000 },
+  );
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const events = resumed.stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line));
+  const initialization = events.find(
+    (event) => event.type === 'system' && event.subtype === 'init',
+  );
+  assert.equal(initialization.permissionMode, 'auto');
+  assert.match(initialization.model, /opus/);
+  const response = events.findLast((event) => event.type === 'result');
+  assert.equal(response.num_turns, 0);
+  assert.match(response.result, /max/);
+  console.log(
+    'PASS fresh CLI resume retains native auto mode, model, effort and launch configuration',
+  );
 } finally {
   terminal.stop();
   await terminal.exited;

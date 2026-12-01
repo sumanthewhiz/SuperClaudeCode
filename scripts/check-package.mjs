@@ -33,6 +33,8 @@ const required = [
   'plugins/superclaude/commands/restart.md',
   'dist/local-commands.js',
   'dist/engine-update.js',
+  'dist/terminal-keys.js',
+  'dist/session-config.js',
   'superclaude.ps1',
   'install.ps1',
   'README.md',

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { access, symlink } from 'node:fs/promises';
+import { access, readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { cli, fixture, project } from './helpers.mjs';
 
 const execFileAsync = promisify(execFile);
+const { version } = JSON.parse(await readFile(path.join(project, 'package.json'), 'utf8'));
 
 function run(f, args, extra = {}) {
   return spawnSync(process.execPath, [cli, ...args], {
@@ -21,7 +22,7 @@ function run(f, args, extra = {}) {
 test('help and dry-run work without creating any wrapper state', async (t) => {
   const f = await fixture(t);
   assert.match(run(f, ['--help']).stdout, /workspace/);
-  assert.equal(run(f, ['--version']).stdout.trim(), '0.2.1');
+  assert.equal(run(f, ['--version']).stdout.trim(), version);
   const result = run(f, ['chat', '--dry-run', 'hello']);
   assert.equal(result.status, 0, result.stderr);
   const plan = JSON.parse(result.stdout);
@@ -68,7 +69,7 @@ test('CLI starts through a linked package directory, as used by npm link', async
     timeout: 20_000,
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), '0.2.1');
+  assert.equal(result.stdout.trim(), version);
 });
 
 test('print mode preserves stdin, arguments and environment without loading interactive integrations', async (t) => {
@@ -83,6 +84,51 @@ test('print mode preserves stdin, arguments and environment without loading inte
   assert.deepEqual(data.args.slice(-2), ['--', prompt]);
   assert.deepEqual(data.plugins, []);
   assert.equal(data.cwd, f.cwd);
+});
+
+test('fresh CLI resumes preserve saved flags that were not repeated on the command line', async (t) => {
+  const f = await fixture(t);
+  const first = run(f, [
+    '--print',
+    '--model',
+    'opus',
+    '--effort',
+    'high',
+    '--permission-mode',
+    'auto',
+    '--tools',
+    'Read,Glob',
+    '--allowed-tools',
+    'Read',
+    '--disallowed-tools',
+    'Bash',
+    '--add-dir',
+    f.root,
+    '--',
+    '--setting-sources',
+    '',
+  ]);
+  assert.equal(first.status, 0, first.stderr);
+  const [session] = await f.sessions.list();
+  await f.manager.setProfile('default', {
+    model: 'haiku',
+    effort: 'low',
+    permissionMode: 'default',
+  });
+  const resumed = run(f, ['--resume', session.id, '--print']);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const { args } = JSON.parse(resumed.stdout);
+  for (const [flag, expected] of [
+    ['--model', 'opus'],
+    ['--effort', 'high'],
+    ['--permission-mode', 'auto'],
+    ['--tools', 'Read,Glob'],
+    ['--allowedTools', 'Read'],
+    ['--disallowedTools', 'Bash'],
+    ['--add-dir', f.root],
+    ['--setting-sources', ''],
+  ])
+    assert.equal(args[args.indexOf(flag) + 1], expected, flag);
 });
 
 test('native nonzero exit is passed through without wrapper output on stdout', async (t) => {

@@ -1,6 +1,6 @@
 {
   "name": "superclaude-code",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "An integrated Claude Code workspace with in-session management, reusable agents, automation and evaluations.",
   "author": "Suman",
   "repository": {
@@ -49,6 +49,7 @@
     "smoke": "node scripts/smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "smoke:terminal": "node scripts/smoke-terminal.mjs",
+    "smoke:rendering": "node scripts/smoke-rendering.mjs",
     "smoke:local": "node scripts/smoke-local.mjs",
     "package:check": "node scripts/check-package.mjs",
     "release:bundle": "npm run build && node scripts/bundle-release.mjs",

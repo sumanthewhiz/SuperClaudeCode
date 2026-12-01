@@ -6,6 +6,8 @@ import { entryPath, stateHome } from './paths.js';
 import { capture } from './process.js';
 import { ConfigStore } from './storage.js';
 import { json, table } from './ui.js';
+import { nativeSessionStateSchema, permissionModeSchema } from './schema.js';
+import { SessionStore } from './sessions.js';
 
 export function splitCommandArguments(text: string): string[] {
   const result: string[] = [];
@@ -42,6 +44,17 @@ export async function runLocalCommand(
   argumentsText: string,
   store = new ConfigStore(stateHome()),
 ): Promise<void> {
+  if (name === '_capture') {
+    const id = process.env.SUPERCLAUDE_SESSION_ID;
+    const runId = process.env.SUPERCLAUDE_RUN_ID;
+    if (!id || !runId) return;
+    await new SessionStore(store.home).captureConfiguration(
+      id,
+      runId,
+      nativeSessionStateSchema.parse(JSON.parse(argumentsText)),
+    );
+    return;
+  }
   const args = splitCommandArguments(argumentsText);
   if (name === 'update') {
     if (args.length) throw new UserError('Use /scc:update without arguments.');
@@ -51,7 +64,7 @@ export async function runLocalCommand(
     const update = await readEngineUpdate(store.home);
     if (!update) throw new UserError('The update did not start. The current session is unchanged.');
     console.log(
-      `Claude Code update is running in the background.\nLog: ${update.log}\nUse /scc:status for progress; /scc:restart applies a ready update to this conversation.`,
+      `Claude Code update is running in the background.\nLog: ${update.log}\nA notification will appear here when it finishes; /scc:restart applies the ready update.`,
     );
     return;
   }
@@ -113,10 +126,16 @@ export async function runLocalCommand(
     }
     const id = process.env.SUPERCLAUDE_SESSION_ID;
     if (!id) throw new UserError('This command requires an interactive SuperClaudeCode terminal.');
-    await requestSessionControl(store.home, id, {
+    const currentMode =
+      name === 'auto' && process.env.SUPERCLAUDE_CURRENT_PERMISSION_MODE
+        ? permissionModeSchema.parse(process.env.SUPERCLAUDE_CURRENT_PERMISSION_MODE)
+        : undefined;
+    const message = await requestSessionControl(store.home, id, {
       action: name,
       ...(args[0] ? { mode: args[0] as 'on' | 'off' } : {}),
+      ...(currentMode ? { currentMode } : {}),
     });
+    if (message) console.log(message);
     return;
   }
   if (args.length) throw new UserError(`/scc:${name} does not accept arguments.`);
