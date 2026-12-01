@@ -55,16 +55,37 @@ export async function runLocalCommand(
     );
     return;
   }
+  if (name === '_resume') {
+    const id = process.env.SUPERCLAUDE_SESSION_ID;
+    if (!id) throw new UserError('This conversation has no terminal controller.');
+    await requestSessionControl(store.home, id, { action: 'resume', targetId: argumentsText });
+    return;
+  }
   const args = splitCommandArguments(argumentsText);
   if (name === 'update') {
     if (args.length) throw new UserError('Use /scc:update without arguments.');
     const id = process.env.SUPERCLAUDE_SESSION_ID;
     if (!id) throw new UserError('Start the update from an interactive SuperClaudeCode terminal.');
-    await requestSessionControl(store.home, id, { action: 'update' });
+    await requestSessionControl(store.home, id, {
+      action: 'update',
+      currentVersion: process.env.SUPERCLAUDE_CURRENT_VERSION,
+    });
     const update = await readEngineUpdate(store.home);
     if (!update) throw new UserError('The update did not start. The current session is unchanged.');
+    if (update.status === 'current') {
+      console.log(
+        `Claude Code ${update.version} is already up to date. No update or restart is needed.`,
+      );
+      return;
+    }
+    if (update.status === 'ready') {
+      console.log(
+        `Claude Code ${update.version} is ready. Run /scc:restart to restore this conversation with it.`,
+      );
+      return;
+    }
     console.log(
-      `Claude Code update is running in the background.\nLog: ${update.log}\nA notification will appear here when it finishes; /scc:restart applies the ready update.`,
+      `Downloading Claude Code ${update.targetVersion || 'latest'} in the background.\nLog: ${update.log}\nA notification will appear here when it finishes.`,
     );
     return;
   }

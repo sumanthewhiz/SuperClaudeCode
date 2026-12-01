@@ -15,12 +15,25 @@ export const sessionControlSchema = z
     action: z.enum(['resume', 'auto', 'restart', 'update']),
     mode: z.enum(['on', 'off']).optional(),
     currentMode: permissionModeSchema.optional(),
+    currentVersion: z
+      .string()
+      .regex(/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/)
+      .optional(),
+    targetId: z.uuid().optional(),
   })
   .strict()
   .refine(
     (value) =>
       value.action === 'auto' || (value.mode === undefined && value.currentMode === undefined),
     'Only auto accepts mode selections.',
+  )
+  .refine(
+    (value) => value.action === 'update' || value.currentVersion === undefined,
+    'Only update accepts a running version.',
+  )
+  .refine(
+    (value) => value.action === 'resume' || value.targetId === undefined,
+    'Only resume accepts a target session.',
   );
 export type SessionControlCommand = z.infer<typeof sessionControlSchema>;
 export type SessionControls = (
@@ -113,7 +126,7 @@ export async function serveHandoff(
     pid: process.pid,
     address,
     capability,
-    protocol: 6,
+    protocol: 7,
     controls: Boolean(controls),
   });
   return async () => {
@@ -138,7 +151,7 @@ async function controllerRequest(home: string, id: string, request: object): Pro
       throw new UserError('Start an interactive SuperClaudeCode terminal to use this command.');
     throw error;
   }
-  if (endpoint.protocol !== 6 || !endpoint.controls) {
+  if (endpoint.protocol !== 7 || !endpoint.controls) {
     throw new UserError(
       'This running terminal uses an older controller. Restart SuperClaudeCode once and resume this conversation to load the native menu commands.',
     );
@@ -238,8 +251,8 @@ export async function waitInactive(
   signal: AbortSignal,
 ): Promise<void> {
   while (!signal.aborted) {
-    if ((await store.read(id)).status !== 'running') return;
-    await delay(150, undefined, { signal });
+    if (!(await store.isActive(id)) && !(await store.isLocked(id))) return;
+    await delay(300, undefined, { signal });
   }
   throw new UserError('Session activation cancelled.');
 }

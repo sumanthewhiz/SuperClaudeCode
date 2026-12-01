@@ -7,6 +7,23 @@ import { nativeSessionStateSchema, sessionConfigurationSchema, sessionSchema } f
 import type { NativeSessionState, Session, SessionConfiguration } from './schema.js';
 import { applyNativeState } from './session-config.js';
 import { atomicJson, readJson } from './storage.js';
+import { ClaudeSessionCatalog } from './native-sessions.js';
+import type {
+  ActiveNativeSession,
+  NativeSession,
+  NativeSessionCatalog,
+  SessionListOptions,
+} from './native-sessions.js';
+import { samePath } from './paths.js';
+
+const metadataSchema = sessionSchema
+  .extend({
+    name: sessionSchema.shape.name.optional(),
+    launchName: sessionSchema.shape.name.optional(),
+  })
+  .transform(({ launchName, ...record }) =>
+    sessionSchema.parse({ ...record, name: record.name || launchName || record.id.slice(0, 8) }),
+  );
 
 function isAlive(pid: number): boolean {
   try {
@@ -21,7 +38,10 @@ export class SessionStore {
   readonly root: string;
   private readonly sequenceFile: string;
 
-  constructor(home: string) {
+  constructor(
+    home: string,
+    private readonly native: NativeSessionCatalog | null = new ClaudeSessionCatalog(home),
+  ) {
     this.root = path.join(home, 'sessions');
     this.sequenceFile = path.join(home, 'session-sequence.json');
   }
@@ -70,8 +90,8 @@ export class SessionStore {
     return path.join(this.root, `${valid}.json`);
   }
 
-  async read(id: string): Promise<Session> {
-    const session = await readJson(this.file(id), sessionSchema);
+  private async readMetadata(id: string): Promise<Session> {
+    const session = await readJson(this.file(id), metadataSchema);
     if (session.id !== id) throw new UserError(`Session filename and ID disagree: ${id}`);
     if (session.status === 'running' && (!session.pid || !isAlive(session.pid))) {
       session.status = 'interrupted';
@@ -80,7 +100,53 @@ export class SessionStore {
     return session;
   }
 
-  async list(): Promise<Session[]> {
+  private fromNative(
+    native: NativeSession,
+    metadata?: Session,
+    active?: ActiveNativeSession,
+  ): Session {
+    return {
+      ...metadata,
+      id: native.sessionId,
+      name: native.customTitle || native.summary || active?.name || native.sessionId.slice(0, 8),
+      cwd: native.cwd || metadata?.cwd || active?.cwd || '',
+      createdAt: new Date(
+        native.createdAt ?? active?.startedAt ?? native.lastModified,
+      ).toISOString(),
+      updatedAt: new Date(native.lastModified).toISOString(),
+      status: active
+        ? 'running'
+        : metadata?.status === 'running'
+          ? 'interrupted'
+          : metadata?.status || 'completed',
+      pid: active?.pid,
+      exitCode: metadata?.exitCode ?? null,
+      launches: metadata?.launches ?? 0,
+      namePending: undefined,
+    };
+  }
+
+  async read(id: string): Promise<Session> {
+    let metadata: Session | undefined;
+    try {
+      metadata = await this.readMetadata(id);
+    } catch (error) {
+      if (!isErrno(error, 'ENOENT')) throw error;
+    }
+    const native = await this.native?.read(id);
+    if (native) {
+      const session = this.fromNative(native, metadata);
+      if (metadata?.status === 'running') {
+        session.status = metadata.status;
+        session.pid = metadata.pid;
+      }
+      return session;
+    }
+    if (metadata) return metadata;
+    throw Object.assign(new UserError(`No session matches "${id}".`), { code: 'ENOENT' });
+  }
+
+  private async metadata(): Promise<Session[]> {
     let files: string[];
     try {
       files = await readdir(this.root);
@@ -91,9 +157,66 @@ export class SessionStore {
     const sessions = await Promise.all(
       files
         .filter((name) => /^[0-9a-f-]{36}\.json$/i.test(name))
-        .map((name) => this.read(name.slice(0, -5))),
+        .map(async (name) => {
+          try {
+            return await this.readMetadata(name.slice(0, -5));
+          } catch (error) {
+            if (isErrno(error, 'ENOENT')) return undefined;
+            throw error;
+          }
+        }),
     );
-    return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions
+      .filter((row): row is Session => row !== undefined)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async list(options: SessionListOptions = {}): Promise<Session[]> {
+    if (!this.native) return this.metadata();
+    const [native, metadata, active] = await Promise.all([
+      this.native.list({ ...options, includeProgrammatic: options.includeProgrammatic !== false }),
+      this.metadata(),
+      this.native.active(),
+    ]);
+    const records = new Map(metadata.map((row) => [row.id, row]));
+    const running = new Map(active.map((row) => [row.id, row]));
+    const rows = new Map(
+      native.map((row) => [
+        row.sessionId,
+        this.fromNative(row, records.get(row.sessionId), running.get(row.sessionId)),
+      ]),
+    );
+    for (const row of active) {
+      if (rows.has(row.id)) continue;
+      if (options.dir && !samePath(row.cwd, options.dir)) continue;
+      const info = await this.native.read(row.id);
+      const previous = records.get(row.id);
+      const time = row.startedAt ?? Date.now();
+      rows.set(
+        row.id,
+        this.fromNative(
+          info || {
+            sessionId: row.id,
+            summary: row.name || row.id.slice(0, 8),
+            cwd: row.cwd,
+            createdAt: time,
+            lastModified: time,
+          },
+          previous,
+          row,
+        ),
+      );
+    }
+    return [...rows.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async isActive(id: string): Promise<boolean> {
+    if (this.native) return (await this.native.active()).some((row) => row.id === id);
+    return (await this.readMetadata(id)).status === 'running';
+  }
+
+  async isLocked(id: string): Promise<boolean> {
+    return lockfile.check(this.file(id), { realpath: false });
   }
 
   async find(prefix: string): Promise<Session> {
@@ -103,14 +226,20 @@ export class SessionStore {
     const matches = (await this.list()).filter((session) =>
       session.id.startsWith(prefix.toLowerCase()),
     );
-    if (matches.length === 0) throw new UserError(`No wrapper session matches "${prefix}".`);
+    if (matches.length === 0) throw new UserError(`No session matches "${prefix}".`);
     if (matches.length !== 1)
       throw new UserError(`Session ID "${prefix}" is ambiguous. Use more characters.`);
     return matches[0]!;
   }
 
   async save(session: Session): Promise<void> {
-    await atomicJson(this.file(session.id), sessionSchema.parse(session));
+    const value = sessionSchema.parse(session);
+    if (this.native) {
+      const metadata: Record<string, unknown> = { ...value, launchName: value.name };
+      delete metadata.name;
+      delete metadata.namePending;
+      await atomicJson(this.file(session.id), metadata);
+    } else await atomicJson(this.file(session.id), value);
   }
 
   private configurationFile(id: string): string {
@@ -161,7 +290,7 @@ export class SessionStore {
     if (!(await this.configuration(id))) return false;
     return this.withConfiguration(id, async (file) => {
       try {
-        await this.read(id);
+        await this.readMetadata(id);
       } catch (error) {
         if (isErrno(error, 'ENOENT')) return false;
         throw error;
@@ -188,10 +317,15 @@ export class SessionStore {
 
   async rename(prefix: string, name: string): Promise<Session> {
     const session = await this.find(prefix);
+    const title = sessionSchema.shape.name.parse(name.trim());
+    if (this.native) {
+      await this.native.rename(session.id, title, session.cwd);
+      return { ...session, name: title };
+    }
     const release = await this.lock(session.id);
     try {
       const latest = await this.read(session.id);
-      latest.name = sessionSchema.shape.name.parse(name);
+      latest.name = title;
       latest.namePending = true;
       latest.updatedAt = new Date().toISOString();
       await this.save(latest);
@@ -206,7 +340,7 @@ export class SessionStore {
     const release = await this.lock(session.id);
     try {
       await this.withConfiguration(session.id, async (file) => {
-        await rm(this.file(session.id));
+        await rm(this.file(session.id), { force: true });
         await rm(file, { force: true });
       });
     } finally {
@@ -216,13 +350,15 @@ export class SessionStore {
 
   async deleteInactive(prefix: string): Promise<void> {
     const session = await this.find(prefix);
-    if (session.status === 'running') throw new UserError('Active sessions cannot be deleted.');
+    if (session.status === 'running' || (await this.isActive(session.id)))
+      throw new UserError('Active sessions cannot be deleted.');
     const release = await this.lock(session.id);
     try {
-      if ((await this.read(session.id)).status === 'running')
+      if (await this.isActive(session.id))
         throw new UserError('Active sessions cannot be deleted.');
+      await this.native?.delete(session.id, session.cwd);
       await this.withConfiguration(session.id, async (file) => {
-        await rm(this.file(session.id));
+        await rm(this.file(session.id), { force: true });
         await rm(file, { force: true });
       });
       await rm(path.join(path.dirname(this.root), 'events', `${session.id}.jsonl`), {

@@ -22,6 +22,12 @@ The development toolchain includes TypeScript (Apache-2.0), ESLint (MIT),
 typescript-eslint (MIT), Prettier (MIT), esbuild (MIT), and type declarations under
 their published licenses. Transitive dependencies retain their own notices.
 
+The public `@anthropic-ai/claude-agent-sdk` package provides local session
+catalog, rename and deletion operations. Its published README and Anthropic terms
+apply separately from this project's MIT license. The release installer omits the
+SDK's optional Claude binaries; it uses the user's separately installed runtime.
+Session management does not invoke the SDK's model-execution APIs.
+
 Dependency license files are distributed with the installed packages. Notices for
 code included in the optimized CLI bundle are retained in `dist/cli.js.LEGAL.txt`,
 with complete bundled-dependency license texts in `dist/THIRD_PARTY_LICENSES.txt`.

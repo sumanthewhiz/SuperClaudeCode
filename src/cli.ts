@@ -410,7 +410,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   const session = program
     .command('sessions')
     .alias('session')
-    .description('Manage sessions launched by this wrapper');
+    .description('Manage native Claude Code sessions and their SCC execution settings');
   const listSessions = async (
     options: { json?: boolean; workspace?: string; all?: boolean } = {},
   ): Promise<void> => {
@@ -444,7 +444,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   passthrough.add(resume);
   session
     .command('rename <id> <name>')
-    .description('Rename in the wrapper; native name updates on next resume')
+    .description('Rename the native Claude session immediately')
     .action(async (id: string, name: string) => {
       await sessions.rename(id, name);
       console.log('Session renamed.');

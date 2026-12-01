@@ -1,6 +1,6 @@
 {
   "name": "superclaude-code",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "An integrated Claude Code workspace with in-session management, reusable agents, automation and evaluations.",
   "author": "Suman",
   "repository": {
@@ -50,14 +50,16 @@
     "benchmark": "node scripts/benchmark.mjs",
     "smoke:terminal": "node scripts/smoke-terminal.mjs",
     "smoke:rendering": "node scripts/smoke-rendering.mjs",
+    "smoke:sessions": "node scripts/smoke-sessions.mjs",
     "smoke:local": "node scripts/smoke-local.mjs",
     "package:check": "node scripts/check-package.mjs",
     "release:bundle": "npm run build && node scripts/bundle-release.mjs",
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.331",
     "@inquirer/prompts": "^7.8.4",
-    "@modelcontextprotocol/sdk": "^1.24.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "commander": "^14.0.2",
     "picocolors": "^1.1.1",
     "proper-lockfile": "^4.1.2",

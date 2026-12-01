@@ -120,10 +120,10 @@ export const configSchema = z
 export const sessionSchema = z
   .object({
     id: z.uuid(),
-    name: z.string().min(1).max(200),
+    name: z.string().min(1),
     cwd: text,
     workspace: nameSchema.optional(),
-    profile: nameSchema,
+    profile: nameSchema.optional(),
     projectConfig: text.optional(),
     agent: nameSchema.optional(),
     createdAt: z.iso.datetime(),
@@ -133,7 +133,7 @@ export const sessionSchema = z
     status: z.enum(['running', 'completed', 'failed', 'interrupted']),
     pid: z.number().int().positive().optional(),
     exitCode: z.number().int().nullable(),
-    launches: z.number().int().positive(),
+    launches: z.number().int().nonnegative(),
   })
   .strict();
 

@@ -35,6 +35,7 @@ const required = [
   'dist/engine-update.js',
   'dist/terminal-keys.js',
   'dist/session-config.js',
+  'dist/native-sessions.js',
   'superclaude.ps1',
   'install.ps1',
   'README.md',

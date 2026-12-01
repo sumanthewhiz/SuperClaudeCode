@@ -12,14 +12,14 @@ export interface Executable {
   source: string;
 }
 
-export const minimumClaudeVersion = '2.1.326';
+export const minimumClaudeVersion = '2.1.333';
 const checkedCommands = new Set<string>();
 
 export function supportsLocalCommands(text: string): boolean {
   const match = /^\s*(\d+)\.(\d+)\.(\d+)/.exec(text);
   if (!match) return false;
   const [major, minor, patch] = match.slice(1).map(Number) as [number, number, number];
-  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 326)));
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 333)));
 }
 
 export async function requireLocalCommands(target: Executable, cwd: string): Promise<void> {

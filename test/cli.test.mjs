@@ -131,6 +131,15 @@ test('fresh CLI resumes preserve saved flags that were not repeated on the comma
     assert.equal(args[args.indexOf(flag) + 1], expected, flag);
 });
 
+test('unsupported runtimes cannot expand local SCC commands into model prompts', async (t) => {
+  const f = await fixture(t);
+  f.env.SCC_FIXTURE_VERSION = '2.1.332';
+  const result = run(f, ['--print', '--ephemeral', '--integration', '/scc:help']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /require Claude Code 2\.1\.333 or later/);
+  assert.equal(result.stdout, '');
+});
+
 test('native nonzero exit is passed through without wrapper output on stdout', async (t) => {
   const f = await fixture(t);
   const result = run(f, ['chat', '--print', '--', '--fixture-exit', '23']);

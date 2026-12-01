@@ -17,7 +17,7 @@ const result = await build({
   sourcesContent: false,
   metafile: true,
   legalComments: 'linked',
-  external: ['@inquirer/prompts', '@modelcontextprotocol/sdk/*'],
+  external: ['@anthropic-ai/claude-agent-sdk', '@inquirer/prompts', '@modelcontextprotocol/sdk/*'],
   banner: {
     js: 'import { createRequire as __sccCreateRequire } from "node:module"; const require = __sccCreateRequire(import.meta.url);',
   },

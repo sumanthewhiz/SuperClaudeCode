@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { requestSessionControl } from '../../dist/handoff.js';
+import { activeNativeSessions, writeNativeSession } from './native-session.mjs';
 
 const args = process.argv.slice(2);
 const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -9,11 +10,14 @@ const log = (entry) => {
   if (process.env.SCC_TERMINAL_TRACE)
     appendFileSync(process.env.SCC_TERMINAL_TRACE, `${JSON.stringify(entry)}\n`);
 };
-if (args.includes('--version')) {
-  console.log('2.1.326 (terminal fixture)');
+if (args[0] === 'agents' && args.includes('--json')) {
+  console.log(JSON.stringify(await activeNativeSessions()));
+} else if (args.includes('--version')) {
+  console.log('2.1.333 (terminal fixture)');
 } else if (args[0] === 'auth') {
   console.log(JSON.stringify({ loggedIn: true, authMethod: 'fixture' }));
 } else {
+  await writeNativeSession(args, true);
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('A real pseudoconsole is required.');
   process.stdin.setRawMode(true);

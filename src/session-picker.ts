@@ -35,6 +35,7 @@ export class PickerState {
       this.notice = 'Active sessions cannot be deleted.';
       return false;
     }
+    this.notice = '';
     this.confirming = selected.id;
     return true;
   }
@@ -48,16 +49,22 @@ export async function pickSession(
     input: process.stdin,
     output: process.stdout,
   },
+  cwd?: string,
 ): Promise<string | undefined> {
   let state = new PickerState([], currentId);
   let loaded = false;
+  let allProjects = !cwd;
+  const list = () =>
+    store.list({ includeProgrammatic: false, ...(allProjects ? {} : { dir: cwd }) });
   const { input, output } = io;
-  const pageSize = Math.max(3, Math.min(15, (output.rows || 24) - 10));
+  const pageSize = Math.max(3, Math.min(15, (output.rows || 24) - 12));
   const render = (): void => {
     const width = Math.max(30, (output.columns || 100) - 2);
     const clip = (value: string): string => text(value).slice(0, width);
     output.write('\x1b[2J\x1b[H');
-    output.write(`${pc.bold('SuperClaudeCode - Resume session')}\n\n`);
+    output.write(
+      `${pc.bold('SuperClaudeCode - Resume session')}\n${allProjects ? 'All projects' : 'Current directory'}\n\n`,
+    );
     const first = Math.max(
       0,
       Math.min(state.index - Math.floor(pageSize / 2), state.rows.length - pageSize),
@@ -72,12 +79,12 @@ export async function pickSession(
     if (!state.rows.length) output.write(loaded ? 'No saved sessions.\n' : 'Loading sessions...\n');
     if (state.selected) output.write(`\n${pc.dim(clip(state.selected.cwd))}\n`);
     output.write(
-      `\n${state.rows.length ? state.index + 1 : 0}/${state.rows.length}  Up/Down or PgUp/PgDn | Enter resume | x delete | Esc cancel\n`,
+      `\n${state.rows.length ? state.index + 1 : 0}/${state.rows.length} | Up/Down/PgUp/PgDn | Enter: resume | x: delete\nEsc: cancel | Ctrl+A: ${allProjects ? 'current directory' : 'all projects'}\n`,
     );
     if (state.confirming) {
       output.write(
         pc.yellow(
-          '\nDelete this session from SuperClaudeCode? [y/N]\nNative Claude history and project files are not deleted.\n',
+          '\nPermanently delete this Claude Code session? [y/N]\nLocal history is removed; project files are kept.\n',
         ),
       );
     }
@@ -87,10 +94,13 @@ export async function pickSession(
     let busy = false;
     let done = false;
     let stopKeys = (): void => {};
+    let timer: NodeJS.Timeout | undefined;
+    let refreshing = false;
     const finish = (value?: string): void => {
       if (done) return;
       done = true;
       stopKeys();
+      clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
       resolve(value);
     };
@@ -109,14 +119,26 @@ export async function pickSession(
           state.confirming = undefined;
           try {
             await store.deleteInactive(id);
-            state.rows = await store.list();
+            state.rows = await list();
             state.index = Math.max(0, Math.min(state.index, state.rows.length - 1));
-            state.notice = 'Session deleted from SuperClaudeCode.';
+            state.notice = 'Session and local Claude history deleted.';
           } catch (error) {
             state.notice = messageOf(error);
           }
           busy = false;
         } else state.confirming = undefined;
+      } else if (key === 'all' && cwd && !refreshing) {
+        allProjects = !allProjects;
+        busy = true;
+        try {
+          const rows = await list();
+          if (!done) state = new PickerState(rows, currentId);
+        } catch (error) {
+          allProjects = !allProjects;
+          state.notice = messageOf(error);
+        } finally {
+          busy = false;
+        }
       } else if (key === 'up') state.move(-1);
       else if (key === 'down') state.move(1);
       else if (key === 'pageup') state.move(-pageSize);
@@ -136,8 +158,31 @@ export async function pickSession(
       if (signal?.aborted) finish();
       else {
         render();
-        void store
-          .list()
+        timer = setInterval(() => {
+          if (done || busy || refreshing || !loaded || state.confirming) return;
+          refreshing = true;
+          void list()
+            .then((rows) => {
+              if (done || busy || state.confirming) return;
+              if (JSON.stringify(rows) === JSON.stringify(state.rows)) return;
+              const selected = state.selected?.id;
+              state.rows = rows;
+              const index = rows.findIndex((row) => row.id === selected);
+              state.index = index < 0 ? Math.max(0, Math.min(state.index, rows.length - 1)) : index;
+              render();
+            })
+            .catch((error) => {
+              if (!done) {
+                state.notice = messageOf(error);
+                render();
+              }
+            })
+            .finally(() => {
+              refreshing = false;
+            });
+        }, 2000);
+        timer.unref();
+        void list()
           .then((rows) => {
             if (done) return;
             state = new PickerState(rows, currentId);
@@ -148,12 +193,14 @@ export async function pickSession(
             if (done) return;
             done = true;
             stopKeys();
+            clearInterval(timer);
             signal?.removeEventListener('abort', onAbort);
             reject(error);
           });
       }
     } catch (error) {
       stopKeys();
+      clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
       reject(error);
     }

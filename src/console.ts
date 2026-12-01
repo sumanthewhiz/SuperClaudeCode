@@ -64,7 +64,7 @@ export async function runWorkspaceConsole(
           target,
           args,
           cwd,
-          env,
+          { ...env, SUPERCLAUDE_TERMINAL_CONTROLLER: '1' },
           output.columns || 100,
           output.rows || 30,
         );
@@ -141,7 +141,7 @@ export async function runWorkspaceConsole(
           modal = true;
         };
         const handle = async (
-          command: ConsoleCommand | { kind: 'auto' | 'restart' },
+          command: ConsoleCommand | { kind: 'auto' | 'restart' } | { kind: 'resume'; id: string },
           signal?: AbortSignal,
           currentMode = previousMode,
         ): Promise<string | void> => {
@@ -155,7 +155,7 @@ export async function runWorkspaceConsole(
           signal?.addEventListener('abort', cancel, { once: true });
           if (signal?.aborted) cancel();
           const needsPicker =
-            command.kind === 'resume' ||
+            (command.kind === 'resume' && !('id' in command)) ||
             command.kind === 'help' ||
             (command.kind === 'auto' && !('enabled' in command));
           if (needsPicker) {
@@ -171,7 +171,10 @@ export async function runWorkspaceConsole(
                 );
               intent = { kind: 'restart', id: currentId, enginePath: update?.executable };
             } else if (command.kind === 'resume') {
-              const id = await pickSession(sessions, currentId, modalAbort.signal);
+              const id =
+                'id' in command
+                  ? command.id
+                  : await pickSession(sessions, currentId, modalAbort.signal, undefined, cwd);
               if (id && id !== currentId) {
                 const selected = await sessions.find(id);
                 if (selected.status === 'running') {
@@ -281,12 +284,12 @@ export async function runWorkspaceConsole(
             },
             async (command, signal) => {
               if (command.action === 'update') {
-                await startEngineUpdate(store);
+                await startEngineUpdate(store, command.currentVersion);
                 return;
               }
               return handle(
                 command.action === 'resume'
-                  ? { kind: 'resume' }
+                  ? { kind: 'resume', ...(command.targetId ? { id: command.targetId } : {}) }
                   : command.action === 'restart'
                     ? { kind: 'restart' }
                     : command.mode
@@ -361,6 +364,7 @@ export async function runWorkspaceConsole(
         ...(requested.kind === 'restart' && requested.enginePath
           ? { enginePath: requested.enginePath }
           : {}),
+        ...(requested.kind === 'restart' ? { restartNotice: true } : {}),
       };
       if (requested.kind === 'mode')
         output.write(

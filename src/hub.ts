@@ -104,7 +104,7 @@ export async function runHub(
         if (code !== 0) console.error(pc.yellow(`Claude Code exited with code ${code}.`));
       } else if (action === 'resume') {
         if (!recent.length) {
-          console.log(pc.dim('No wrapper sessions yet. Start one from this launcher.'));
+          console.log(pc.dim('No saved Claude sessions yet. Start one from this launcher.'));
           continue;
         }
         const id = await prompts.select({

@@ -11,10 +11,12 @@ export type TerminalKey =
   | 'end'
   | 'x'
   | 'y'
+  | 'all'
   | 'other';
 
 function character(code: number): TerminalKey {
   if (code === 27 || code === 3) return 'escape';
+  if (code === 1) return 'all';
   if (code === 13 || code === 10) return 'return';
   if (code === 120 || code === 88) return 'x';
   if (code === 121 || code === 89) return 'y';
@@ -97,11 +99,13 @@ export class TerminalKeys {
         const code = Number(parameters[0]?.split(':')[0]);
         const modifiers = Number(parameters[1]?.split(':')[0] || 1);
         keys.push(
-          code === 99 && (modifiers - 1) & 4
-            ? 'escape'
-            : code === 27 || modifiers <= 2
-              ? character(code)
-              : 'other',
+          code === 97 && (modifiers - 1) & 4
+            ? 'all'
+            : code === 99 && (modifiers - 1) & 4
+              ? 'escape'
+              : code === 27 || modifiers <= 2
+                ? character(code)
+                : 'other',
         );
       } else if (final === '_' && parameters[3] === '1') {
         const key = (

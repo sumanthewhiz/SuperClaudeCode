@@ -20,6 +20,7 @@ let announcedUpdate;
 let checkingUpdate = false;
 let sessionEffort;
 let lastCaptured;
+let confirmedRestart;
 const effortLevels = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 async function captureConfiguration($) {
@@ -78,13 +79,17 @@ function newerVersion(candidate, current) {
   return false;
 }
 
-function announceUpdate($, update) {
+async function announceUpdate($, update) {
   if (announcedUpdate === update.id) return;
   announcedUpdate = update.id;
+  const version = (await $.session.version()).version;
   const message =
-    update.status === 'ready'
-      ? `Claude Code ${update.version} is ready. Run /scc:restart to resume this conversation with it.`
-      : `Claude Code update failed: ${update.error || 'See /scc:status for details.'}`;
+    update.status === 'current' ||
+    (update.status === 'ready' && !newerVersion(update.version, version))
+      ? `Claude Code ${version} is already up to date. No update or restart is needed.`
+      : update.status === 'ready'
+        ? `Claude Code ${update.version} is ready. Run /scc:restart to resume this conversation with it.`
+        : `Claude Code update failed: ${update.error || 'See /scc:status for details.'}`;
   $.ui.log(message);
   $.ui.toast(message);
 }
@@ -98,7 +103,8 @@ async function watchUpdate($, starting = false) {
   } catch {
     return;
   }
-  if (!update?.id || !['running', 'ready', 'failed'].includes(update.status)) return;
+  if (!update?.id || !['running', 'ready', 'current', 'failed'].includes(update.status)) return;
+  if (update.status === 'current') return;
   if (update.status !== 'running') {
     if (
       starting &&
@@ -106,7 +112,7 @@ async function watchUpdate($, starting = false) {
         !newerVersion(update.version, (await $.session.version()).version))
     )
       return;
-    announceUpdate($, update);
+    await announceUpdate($, update);
     return;
   }
   if (updateTimer && watchedUpdate === update.id) return;
@@ -121,10 +127,10 @@ async function watchUpdate($, starting = false) {
         updateTimer?.cancel();
         updateTimer = undefined;
         await watchUpdate($);
-      } else if (current.status === 'ready' || current.status === 'failed') {
+      } else if (['ready', 'current', 'failed'].includes(current.status)) {
         updateTimer?.cancel();
         updateTimer = undefined;
-        announceUpdate($, current);
+        await announceUpdate($, current);
       }
     } catch {
       // An atomic replacement can briefly race a read; the next tick retries it.
@@ -135,6 +141,31 @@ async function watchUpdate($, starting = false) {
 }
 
 export function register(on) {
+  on('session.load', async ($, event, next) => {
+    if (
+      !event.id ||
+      event.messages !== undefined ||
+      (await $.env.get('SUPERCLAUDE_TERMINAL_CONTROLLER')) !== '1' ||
+      (await $.env.get('SUPERCLAUDE_SESSION_ID')) !== (await $.session.id()) ||
+      event.id === (await $.session.id())
+    )
+      return next(event);
+    $.clock.after(0, async () => {
+      try {
+        await captureConfiguration($);
+        const node = await $.env.get('SUPERCLAUDE_NODE');
+        const script = await $.env.get('SUPERCLAUDE_COMMAND_SCRIPT');
+        const result = await $.process.run([node, script, '_resume', event.id], {
+          timeoutMs: 300000,
+        });
+        if (result.exitCode !== 0) $.ui.toast((result.stderr || result.stdout).trim());
+      } catch (error) {
+        const message = String(error.message || error);
+        if (!/aborted|cancelled|closed/i.test(message)) $.ui.toast(message);
+      }
+    });
+    return { skip: 'Switching to the selected conversation through SuperClaudeCode...' };
+  });
   on('session.start', async ($, event, next) => {
     const result = await next(event);
     if (event.isInteractive) {
@@ -142,6 +173,15 @@ export function register(on) {
         (await $.env.get('CLAUDE_CODE_EFFORT_LEVEL')) ||
         (await $.env.get('SUPERCLAUDE_SESSION_EFFORT'));
       await captureConfiguration($);
+      const restart = await $.env.get('SUPERCLAUDE_RESTART_SESSION_ID');
+      const runId = await $.env.get('SUPERCLAUDE_RUN_ID');
+      if (restart && runId && confirmedRestart !== runId && restart === (await $.session.id())) {
+        confirmedRestart = runId;
+        const version = (await $.session.version()).version;
+        const message = `Restart complete. Restored session ${restart.slice(0, 8)} on Claude Code ${version}.`;
+        $.ui.log(message);
+        $.ui.toast(message);
+      }
       await watchUpdate($, true);
     }
     return result;
@@ -184,11 +224,14 @@ export function register(on) {
           };
         }
       }
+      const variables = {};
+      if (typeof nativeMode === 'string')
+        variables.SUPERCLAUDE_CURRENT_PERMISSION_MODE = nativeMode;
+      if (event.command === 'scc:update')
+        variables.SUPERCLAUDE_CURRENT_VERSION = (await $.session.version()).version;
       const execution = {
         timeoutMs: 300000,
-        ...(typeof nativeMode === 'string'
-          ? { env: { SUPERCLAUDE_CURRENT_PERMISSION_MODE: nativeMode } }
-          : {}),
+        ...(Object.keys(variables).length ? { env: variables } : {}),
       };
       if (
         ['scc:resume', 'scc:auto', 'scc:restart'].includes(event.command) &&

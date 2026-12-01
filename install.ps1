@@ -75,7 +75,7 @@ function Find-Claude {
     foreach ($candidate in $candidates) {
         $versionText = & $candidate --version 2>$null
         if ($LASTEXITCODE -eq 0 -and $versionText -match '^\s*(\d+\.\d+\.\d+)') {
-            if ([version]$Matches[1] -ge [version]'2.1.326') { return $candidate }
+            if ([version]$Matches[1] -ge [version]'2.1.333') { return $candidate }
         }
     }
     return $null
@@ -167,14 +167,14 @@ try {
     $claude = Find-Claude
     if (-not $claude) {
         if ($SkipClaudeInstall) {
-            Write-Host '  Claude Code 2.1.326+ is required; install and sign in before starting a conversation.' -ForegroundColor Yellow
+            Write-Host '  Claude Code 2.1.333+ is required; install and sign in before starting a conversation.' -ForegroundColor Yellow
         } else {
             Write-Host '  Installing the latest Claude Code from its official distribution...' -ForegroundColor DarkCyan
             $script = (Invoke-WebRequest 'https://claude.ai/install.ps1' -UseBasicParsing).Content
             & ([scriptblock]::Create($script)) latest
             $claude = Find-Claude
             if (-not $claude) {
-                throw 'Claude Code installation did not provide the required version (2.1.326+).'
+                throw 'Claude Code installation did not provide the required version (2.1.333+).'
             }
         }
     }

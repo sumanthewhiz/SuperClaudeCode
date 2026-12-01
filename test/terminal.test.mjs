@@ -5,12 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { InputRouter } from '../dist/input-router.js';
 import { PickerState, pickSession } from '../dist/session-picker.js';
 import { NativeTerminal, TerminalOutput } from '../dist/terminal-host.js';
 import { TerminalKeys } from '../dist/terminal-keys.js';
-import { fixture, cli, project } from './helpers.mjs';
+import { fixture, cli, project, fakeClaude } from './helpers.mjs';
 import { readScreen, screenEnvironment } from './screen-helpers.mjs';
 
 test('local slash controls are intercepted but ordinary prompts and namespaced skills pass unchanged', () => {
@@ -79,6 +80,7 @@ test('picker keys distinguish Esc, split arrows, enhanced keyboards and pasted t
     'escape',
   ]);
   assert.deepEqual(keys.feed(Buffer.from('\x1b[27;1;27;1;0;1_')), ['escape']);
+  assert.deepEqual(keys.feed(Buffer.from('\x01\x1b[97;5u')), ['all', 'all']);
   assert.deepEqual(keys.feed(Buffer.from('\x1b[200~xy')), []);
   assert.deepEqual(keys.feed(Buffer.from('y\x1b[201~\r')), ['return']);
 });
@@ -137,6 +139,27 @@ test('cancelling during confirmed deletion does not redraw a closed picker', asy
   assert.equal(io.input.listenerCount('data'), 0);
 });
 
+test('the picker switches native catalog scope and refreshes renamed rows', async () => {
+  const io = pickerStreams();
+  const scopes = [];
+  let name = 'Original native name';
+  const source = {
+    list: async (options) => {
+      scopes.push(options);
+      return [{ id: 'one', name, status: 'completed', cwd: 'C:\\src' }];
+    },
+  };
+  const picker = pickSession(source, undefined, undefined, io, 'C:\\src');
+  await until(() => io.contents().includes(name));
+  assert.deepEqual(scopes[0], { includeProgrammatic: false, dir: 'C:\\src' });
+  io.input.write('\x01');
+  await until(() => scopes.length >= 2 && !scopes.at(-1).dir);
+  name = 'Renamed in native Claude';
+  await until(() => io.contents().includes(name), 5000);
+  io.input.write('\x1b');
+  assert.equal(await picker, undefined);
+  assert.equal(io.input.listenerCount('data'), 0);
+});
 test('pasted multiline controls never execute locally; a submitted single-line command does', () => {
   const router = new InputRouter();
   const paste = Buffer.from('\x1b[200~/scc auto on\r\nexample\x1b[201~\r');
@@ -282,7 +305,7 @@ test(
       const secondId = (await f.sessions.list()).find((session) => session.id !== firstId).id;
       await until(async () => (await readFile(trace, 'utf8')).includes(secondId));
       second.write('/scc:r\t\r');
-      await until(() => output.includes('SuperClaudeCode - Resume session'));
+      await until(() => output.includes('[ACTIVE]') && output.includes(firstId.slice(0, 8)));
       second.write('\x1b[B\r');
       await until(async () => (await f.sessions.read(firstId)).launches === 2);
       assert.equal((await f.sessions.read(firstId)).status, 'running');
@@ -331,6 +354,12 @@ test(
         exitCode: 0,
         launches: 1,
       });
+      const seeded = spawnSync(process.execPath, [fakeClaude, '--session-id', id, '--name', name], {
+        cwd: f.cwd,
+        env: f.env,
+        encoding: 'utf8',
+      });
+      assert.equal(seeded.status, 0, seeded.stderr);
     }
     const trace = path.join(f.root, 'terminal-events.jsonl');
     await writeFile(trace, '');
@@ -367,12 +396,12 @@ test(
       const current = (await history()).find((event) => event.event === 'start').id;
       assert.ok(output.includes('Super Claude Code') && output.includes('by Suman'));
       term.write('/scc:r\t\r');
-      await until(() => output.includes('SuperClaudeCode - Resume session'));
+      await until(() => output.includes('[ACTIVE]') && output.includes('Delete this record'));
       term.write('x');
       await until(() => output.includes('Active sessions cannot be deleted.'));
       assert.equal((await f.sessions.read(current)).status, 'running');
       term.write('\x1b[Bx');
-      await until(() => output.includes('Delete this session from SuperClaudeCode?'));
+      await until(() => output.includes('Permanently delete this Claude Code session'));
       term.write('y');
       await until(
         async () => !(await f.sessions.list()).some((session) => session.id === deletable),
@@ -381,7 +410,7 @@ test(
         output
           .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
           .replace(/\s/g, '')
-          .includes('SessiondeletedfromSuperClaudeCode.'),
+          .includes('SessionandlocalClaudehistorydeleted.'),
       );
       term.write('\r');
       await until(async () =>

@@ -7,7 +7,7 @@ import { UserError } from './errors.js';
 import { getProfile, getWorkspace, inspectPlugin } from './manager.js';
 import { bundledPluginPath, directory, entryPath, readableFile, samePath } from './paths.js';
 import { mergeProfile, readProject } from './project.js';
-import { resolveClaude, runInherited } from './process.js';
+import { requireLocalCommands, resolveClaude, runInherited } from './process.js';
 import type { Executable, ProcessResult } from './process.js';
 import { profileSchema, sessionSchema } from './schema.js';
 import type { Profile, Session, SessionConfiguration } from './schema.js';
@@ -51,6 +51,7 @@ export interface LaunchOptions {
   nativeTerminal?: boolean;
   github?: boolean;
   enginePath?: string;
+  restartNotice?: boolean;
 }
 
 export interface LaunchPlan {
@@ -121,6 +122,10 @@ export class Launcher {
     let workspace = workspaceName ? getWorkspace(config, workspaceName) : undefined;
     let cwd: string;
     if (previous) {
+      if (!previous.cwd)
+        throw new UserError(
+          'This native session has no saved working directory. Resume it with scc native -- --resume first.',
+        );
       cwd = await directory(previous.cwd);
       workspaceName = previous.workspace;
       workspace = undefined;
@@ -130,7 +135,7 @@ export class Launcher {
     if (options.continue) {
       previous = (await this.sessions.list()).find((session) => samePath(session.cwd, cwd));
       if (!previous)
-        throw new UserError('No wrapper session exists in this workspace to continue.');
+        throw new UserError('No saved Claude session exists in this workspace to continue.');
       workspaceName = previous.workspace;
     }
     const saved = previous ? await this.sessions.configuration(previous.id) : undefined;
@@ -344,6 +349,8 @@ export class Launcher {
     if (!options.dryRun && !plan.print && !process.stdin.isTTY) {
       throw new UserError('Interactive chat needs a terminal. Use --print for scripts and pipes.');
     }
+    if (!options.dryRun && plan.configuration.options.integration)
+      await requireLocalCommands(plan.executable, plan.cwd);
     if (plan.id && !plan.previous && options.name === undefined) {
       plan.name = await this.sessions.nextDefaultName(plan.name, !options.dryRun);
       plan.args[plan.args.indexOf('--name') + 1] = plan.name;
@@ -428,7 +435,12 @@ export class Launcher {
       }
       if (plan.id) {
         release = await this.sessions.lock(plan.id);
-        const latest = plan.previous ? await this.sessions.read(plan.id) : undefined;
+        let latest: Session | undefined;
+        if (plan.previous) {
+          latest = await this.sessions.read(plan.id);
+          if (await this.sessions.isActive(plan.id))
+            throw new UserError('This session is still active in another process.');
+        }
         if (latest?.status === 'running' && latest.pid !== process.pid) {
           throw new UserError('This session is still active in another process.');
         }
@@ -476,6 +488,7 @@ export class Launcher {
         SUPERCLAUDE_SESSION_ID: plan.id || '',
         SUPERCLAUDE_RUN_ID: plan.configuration.runId,
         SUPERCLAUDE_SESSION_EFFORT: plan.profile.effort || '',
+        SUPERCLAUDE_RESTART_SESSION_ID: options.restartNotice && plan.previous ? plan.id || '' : '',
         SUPERCLAUDE_PROFILE: plan.profileName,
         SUPERCLAUDE_WORKSPACE: plan.workspace || '',
         SUPERCLAUDE_PROJECT_CONFIG: plan.projectConfig || '',

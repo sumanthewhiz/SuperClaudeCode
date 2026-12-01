@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { test } from 'node:test';
+import { readdir } from 'node:fs/promises';
 import { register } from '../plugins/superclaude/hooks/commands.js';
 import { splitCommandArguments } from '../dist/local-commands.js';
 import { readEngineUpdate, runEngineUpdate, startEngineUpdate } from '../dist/engine-update.js';
@@ -22,7 +23,7 @@ test('all management commands terminate in local code; AI skills and native comm
   const handler = commandHooks()['command.run'];
   const invocations = [];
   const api = {
-    session: { surfaces: async () => [] },
+    session: { surfaces: async () => [], version: async () => ({ version: '2.1.333' }) },
     state: { get: async () => ({ value: 'default' }) },
     env: {
       get: async (name) =>
@@ -121,6 +122,45 @@ test('terminal controls finish the local command before closing its native proce
   assert.deepEqual(notices, ['The controller is unavailable']);
 });
 
+test('native resume selections are routed locally without rebinding the controller underneath it', async () => {
+  const hooks = commandHooks();
+  const current = randomUUID(),
+    target = randomUUID();
+  const env = {
+    SUPERCLAUDE_TERMINAL_CONTROLLER: '1',
+    SUPERCLAUDE_SESSION_ID: current,
+    SUPERCLAUDE_NODE: 'node.exe',
+    SUPERCLAUDE_COMMAND_SCRIPT: 'local-command.cjs',
+  };
+  let deferred, invocation;
+  const api = {
+    env: { get: async (name) => env[name] },
+    session: { id: async () => current },
+    clock: {
+      after: (_delay, callback) => {
+        deferred = callback;
+      },
+    },
+    process: {
+      run: async (args) => {
+        invocation = args;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    },
+    ui: { toast: () => {} },
+  };
+  const result = await hooks['session.load'](api, { id: target }, () => {
+    throw new Error('The native process must not swap the managed identity in place.');
+  });
+  assert.match(result.skip, /Switching/);
+  assert.equal(invocation, undefined);
+  await deferred();
+  assert.deepEqual(invocation, ['node.exe', 'local-command.cjs', '_resume', target]);
+  assert.equal(await hooks['session.load'](api, { messages: [] }, () => 'native'), 'native');
+  env.SUPERCLAUDE_TERMINAL_CONTROLLER = undefined;
+  assert.equal(await hooks['session.load'](api, { id: target }, () => 'native'), 'native');
+});
+
 test('auto mode uses live native state and does not dispatch an unnecessary restart', async () => {
   const handler = commandHooks()['command.run'];
   let actual = 'auto';
@@ -211,6 +251,52 @@ test('background updates announce completion and failure once, without submittin
   update = { id: randomUUID(), status: 'ready', version: '2.1.332' };
   await hooks['session.start'](api, { isInteractive: true }, () => {});
   assert.equal(logs.length, 2, 'An already-applied or older update must not be announced again.');
+  update = { id: randomUUID(), status: 'running' };
+  await hooks['command.run'](api, { command: 'scc:update', args: '' }, () => {});
+  update = { ...update, status: 'ready', version: '2.1.333' };
+  await tick();
+  assert.match(logs.at(-1), /already up to date/);
+  assert.doesNotMatch(logs.at(-1), /scc:restart/);
+});
+
+test('restart success is announced only once after the requested session starts', async () => {
+  const hooks = commandHooks();
+  const id = randomUUID();
+  const env = {
+    SUPERCLAUDE_RESTART_SESSION_ID: id,
+    SUPERCLAUDE_RUN_ID: randomUUID(),
+  };
+  let actual = randomUUID();
+  let started = false;
+  const logs = [];
+  const api = {
+    env: { get: async (name) => env[name] },
+    session: { id: async () => actual, version: async () => ({ version: '2.1.333' }) },
+    ui: {
+      log: (text) => {
+        assert.equal(started, true);
+        logs.push(text);
+      },
+      toast: () => {},
+    },
+  };
+  await hooks['session.start'](api, { isInteractive: true }, () => {
+    started = true;
+  });
+  assert.deepEqual(logs, []);
+  actual = id;
+  await hooks['session.start'](api, { isInteractive: true }, () => {});
+  await hooks['session.start'](api, { isInteractive: true }, () => {});
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`Restart complete.*${id.slice(0, 8)}.*2\\.1\\.333`));
+  env.SUPERCLAUDE_RUN_ID = randomUUID();
+  await assert.rejects(
+    hooks['session.start'](api, { isInteractive: true }, () => {
+      throw new Error('Resume failed');
+    }),
+    /Resume failed/,
+  );
+  assert.equal(logs.length, 1);
 });
 
 test('native execution settings are captured without model calls or copying managed rules', async () => {
@@ -304,7 +390,8 @@ test('configuration argument parsing preserves Windows paths and never evaluates
   );
   assert.throws(() => splitCommandArguments('profile create "unfinished'), /quoted argument/);
   assert.equal(supportsLocalCommands('2.1.91 (Claude Code)'), false);
-  assert.equal(supportsLocalCommands('2.1.326 (Claude Code)'), true);
+  assert.equal(supportsLocalCommands('2.1.332 (Claude Code)'), false);
+  assert.equal(supportsLocalCommands('2.1.333 (Claude Code)'), true);
   assert.equal(supportsLocalCommands('3.0.0 (Claude Code)'), true);
 });
 
@@ -376,6 +463,43 @@ test('background updates deduplicate running requests and persist success or fai
   assert.equal((await readEngineUpdate(f.home)).status, 'failed');
   assert.match((await readEngineUpdate(f.home)).error, /Download unavailable/);
   assert.deepEqual(await f.store.read(), before);
+});
+
+test('equal or older releases do not start an installer or request a restart', async (t) => {
+  const f = await fixture(t);
+  const before = await f.store.read();
+  for (const available of ['2.1.333', '2.1.332']) {
+    const state = await startEngineUpdate(f.store, '2.1.333', async () => available);
+    assert.equal(state.status, 'current');
+    assert.equal(state.version, '2.1.333');
+    assert.equal(state.log, undefined);
+    assert.equal(state.executable, undefined);
+    assert.equal((await readEngineUpdate(f.home)).status, 'current');
+  }
+  await assert.rejects(readdir(path.join(f.home, 'updates')), { code: 'ENOENT' });
+  assert.deepEqual(await f.store.read(), before);
+  const saved = await readEngineUpdate(f.home);
+  await assert.rejects(
+    startEngineUpdate(f.store, '2.1.333', async () => {
+      throw new Error('Release service unavailable');
+    }),
+    /Release service unavailable/,
+  );
+  assert.deepEqual(await readEngineUpdate(f.home), saved);
+});
+
+test('an installer that returns the running version does not mark a restart as ready', async (t) => {
+  const f = await fixture(t);
+  const state = await updateFixture(f);
+  await atomicJson(path.join(f.home, 'engine-update.json'), {
+    ...state,
+    currentVersion: '2.1.333',
+  });
+  await runEngineUpdate(f.store, state.id, async () => ({
+    executable: path.join(f.root, 'claude.exe'),
+    version: '2.1.333',
+  }));
+  assert.equal((await readEngineUpdate(f.home)).status, 'current');
 });
 
 test('restart refuses unfinished or failed updates before contacting the active session', async (t) => {

@@ -395,7 +395,7 @@ test('session lookups reject path traversal and ambiguous prefixes', async (t) =
   }
   await assert.rejects(f.sessions.find('../../config'), /UUID/);
   await assert.rejects(f.sessions.find('aaaa'), /ambiguous/);
-  await assert.rejects(f.sessions.find(randomUUID()), /No wrapper session/);
+  await assert.rejects(f.sessions.find(randomUUID()), /No session/);
 });
 
 test('JavaScript entry points use Node directly; arbitrary shell shims are rejected', async (t) => {

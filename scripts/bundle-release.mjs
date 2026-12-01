@@ -23,7 +23,7 @@ try {
   await copyFile(path.join(project, 'package-lock.json'), path.join(staging, 'package-lock.json'));
   execFileSync(
     process.execPath,
-    [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
+    [npm, 'ci', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund'],
     { cwd: staging, stdio: 'inherit' },
   );
   const application = path.join(staging, 'node_modules', 'superclaude-code');

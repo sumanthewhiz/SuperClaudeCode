@@ -18,11 +18,12 @@ export async function fixture(t) {
   const home = path.join(root, 'wrapper state');
   const store = new ConfigStore(home);
   const manager = new Manager(store);
-  const sessions = new SessionStore(home);
+  const sessions = new SessionStore(home, null);
   const env = {
     ...process.env,
     SUPERCLAUDE_HOME: home,
     SUPERCLAUDE_BIN: fakeClaude,
+    CLAUDE_CONFIG_DIR: path.join(root, 'native state'),
     NO_COLOR: '1',
     FORCE_COLOR: undefined,
   };

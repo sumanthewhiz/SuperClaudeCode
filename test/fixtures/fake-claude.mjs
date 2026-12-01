@@ -2,13 +2,16 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
+import { activeNativeSessions, writeNativeSession } from './native-session.mjs';
 
 const args = process.argv.slice(2);
 const value = (flag) => {
   const index = args.indexOf(flag);
   return index < 0 ? undefined : args[index + 1];
 };
-if (args.includes('--fixture-ready')) {
+if (args[0] === 'agents' && args.includes('--json')) {
+  console.log(JSON.stringify(await activeNativeSessions()));
+} else if (args.includes('--fixture-ready')) {
   process.stdout.write('ready\n');
 } else if (args.includes('--fixture-throughput')) {
   const chunk = Buffer.alloc(64 * 1024, 'x');
@@ -16,7 +19,7 @@ if (args.includes('--fixture-ready')) {
     if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
   }
 } else if (args.includes('--version')) {
-  console.log('2.1.326 (test fixture)');
+  console.log(`${process.env.SCC_FIXTURE_VERSION || '2.1.333'} (test fixture)`);
 } else if (args[0] === 'auth' && args[1] === 'status') {
   console.log(JSON.stringify({ loggedIn: true, authMethod: 'fixture' }));
 } else if (args.includes('--fixture-stream')) {
@@ -24,6 +27,7 @@ if (args.includes('--fixture-ready')) {
   await sleep(350);
   process.stdout.write('second chunk\n');
 } else {
+  await writeNativeSession(args);
   if (value('--fixture-sleep')) await sleep(Number(value('--fixture-sleep')));
   let stdin = '';
   if (!process.stdin.isTTY) {

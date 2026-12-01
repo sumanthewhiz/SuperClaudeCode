@@ -12,12 +12,16 @@ import { ConfigStore } from '../dist/storage.js';
 import { stateHome } from '../dist/paths.js';
 import { resolveClaude } from '../dist/process.js';
 import { readEngineUpdate } from '../dist/engine-update.js';
+import { deleteSession, listSessions } from '@anthropic-ai/claude-agent-sdk';
 
 if (process.platform !== 'win32') throw new Error('The terminal smoke test requires Windows.');
 const project = fileURLToPath(new URL('../', import.meta.url));
 const target = await resolveClaude((await new ConfigStore(stateHome()).read()).claudePath);
 const root = await mkdtemp(path.join(tmpdir(), 'superclaude-native-terminal-'));
 const home = path.join(root, 'state');
+await new ConfigStore(home).update((config) => {
+  config.claudePath = target.source;
+});
 const marker = path.join(root, 'stops.jsonl');
 const settings = path.join(root, 'settings.json');
 const environment = {
@@ -56,11 +60,10 @@ await writeFile(
     },
   }),
 );
-const seed = spawnSync(
-  process.execPath,
+const seed = new NativeTerminal(
+  { command: process.execPath, prefixArgs: [], source: process.execPath },
   [
     path.join(project, 'dist', 'cli.js'),
-    '--print',
     '--integration',
     '--strict-mcp',
     '--no-github',
@@ -78,14 +81,67 @@ const seed = spawnSync(
     '',
     '--settings',
     settings,
-    '--output-format',
-    'json',
   ],
-  { cwd: root, env: environment, encoding: 'utf8', timeout: 45000 },
+  root,
+  environment,
+  120,
+  35,
 );
-assert.equal(seed.status, 0, seed.stderr);
-const earlier = JSON.parse(seed.stdout);
-assert.equal(earlier.num_turns, 0);
+let seedOutput = '',
+  seedClosed;
+seed.on('data', (data) => {
+  seedOutput += data;
+});
+seed.on('diagnostic', (data) => {
+  seedOutput += data;
+});
+seed.exited.then((result) => {
+  seedClosed = result;
+});
+let earlier;
+let seedFailed = false;
+try {
+  let trusted = false;
+  const deadline = Date.now() + 90000;
+  while (true) {
+    const text = stripVTControlCharacters(seedOutput)
+      .replace(/[^a-z]/gi, '')
+      .toLowerCase();
+    if (text.includes('localcommandsnomodelturns')) break;
+    if (seedClosed || Date.now() > deadline)
+      throw new Error(`Seed session failed: ${seedOutput.slice(-2200)}`);
+    if (!trusted && text.includes('yesitrustthisfolder') && text.includes('entertoconfirm')) {
+      trusted = true;
+      await sleep(250);
+      if (text.includes('noexityesitrustthisfolder')) {
+        seed.write('\x1b[B');
+        await sleep(250);
+      }
+      seed.write('\r');
+    }
+    await sleep(100);
+  }
+  earlier = { session_id: (await new SessionStore(home, null).list())[0].id };
+  await sleep(500);
+  seed.write('/exit\r');
+  const timeout = setTimeout(() => seed.stop(), 20000);
+  try {
+    assert.equal((await seed.exited).code, 0);
+  } finally {
+    clearTimeout(timeout);
+  }
+} catch (error) {
+  seedFailed = true;
+  throw error;
+} finally {
+  seed.stop();
+  await seed.exited;
+  if (seedFailed) {
+    for (const row of await listSessions({ dir: root, includeWorktrees: false }))
+      if (row.cwd === root) await deleteSession(row.sessionId, { dir: root });
+    await rm(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  }
+}
 await writeFile(marker, '');
 const terminal = new NativeTerminal(
   { command: process.execPath, prefixArgs: [], source: process.execPath },
@@ -174,7 +230,7 @@ const openPicker = async () => {
   terminal.write('\t');
   await sleep(250);
   terminal.write('\r');
-  await wait(() => output.slice(offset).includes('SuperClaudeCode - Resume session'), 15000);
+  await wait(() => output.slice(offset).includes('[ACTIVE]'), 20000);
 };
 try {
   let trustAnswered = false;
@@ -192,8 +248,16 @@ try {
     return (await starts()).length >= 2;
   });
   const sessions = new SessionStore(home);
-  const session = (await sessions.list()).find((row) => row.id !== earlier.session_id);
+  const session = (await sessions.list({ dir: root })).find((row) => row.id !== earlier.session_id);
   assert.ok(session);
+  const choose = async (from, to) => {
+    const rows = await sessions.list({ dir: root, includeProgrammatic: false });
+    const current = rows.findIndex((row) => row.id === from);
+    const next = rows.findIndex((row) => row.id === to);
+    assert.ok(current >= 0 && next >= 0);
+    const distance = next - current;
+    terminal.write((distance > 0 ? '\x1b[B' : '\x1b[A').repeat(Math.abs(distance)) + '\r');
+  };
   await wait(() => sinceMode('auto').includes('automodeon'));
   assert.equal((await sessions.read(session.id)).permissionMode, 'auto');
   let noOpOffset = output.length;
@@ -236,14 +300,23 @@ try {
     await wait(async () => {
       const state = await readEngineUpdate(home);
       if (state?.status === 'failed') throw new Error(`Native update failed: ${state.error}`);
-      return state?.status === 'ready';
+      return state?.status === 'ready' || state?.status === 'current';
     }, 180000);
-    await wait(() =>
-      plainScreen(output.slice(notificationOffset)).includes('claudecodeisreadyrunsccrestart'),
-    );
-    console.log(
-      `PASS background update to ${(await readEngineUpdate(home)).version}, visible ready notification, and uninterrupted conversation`,
-    );
+    if ((await readEngineUpdate(home)).status === 'current') {
+      await wait(() =>
+        plainScreen(output.slice(notificationOffset)).includes(
+          'alreadyuptodatenoupdateorrestartisneeded',
+        ),
+      );
+      console.log('PASS current runtime avoids a download and redundant restart advice');
+    } else {
+      await wait(() =>
+        plainScreen(output.slice(notificationOffset)).includes('claudecodeisreadyrunsccrestart'),
+      );
+      console.log(
+        `PASS background update to ${(await readEngineUpdate(home)).version}, visible ready notification, and uninterrupted conversation`,
+      );
+    }
   }
   await submit('/scc:restart');
   await wait(async () => (await starts()).length >= 4);
@@ -254,13 +327,13 @@ try {
   console.log('PASS native restart preserves the session ID, name and permission mode');
 
   await openPicker();
-  terminal.write('\x1b[B\r');
+  await choose(session.id, earlier.session_id);
   await wait(async () => (await starts()).at(-1)?.sessionId === earlier.session_id);
   assert.match((await sessions.configuration(earlier.session_id)).profile.model, /sonnet/);
   assert.equal((await sessions.configuration(earlier.session_id)).profile.effort, 'low');
   assert.notEqual((await sessions.read(session.id)).status, 'running');
   await openPicker();
-  terminal.write('\x1b[B\r');
+  await choose(earlier.session_id, session.id);
   await wait(async () => (await starts()).at(-1)?.sessionId === session.id);
   assert.equal((await sessions.read(session.id)).status, 'running');
   assert.notEqual((await sessions.read(earlier.session_id)).status, 'running');
@@ -324,5 +397,7 @@ try {
 } finally {
   terminal.stop();
   await terminal.exited;
+  for (const row of await listSessions({ dir: root, includeWorktrees: false }))
+    if (row.cwd === root) await deleteSession(row.sessionId, { dir: root });
   await rm(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
 }
