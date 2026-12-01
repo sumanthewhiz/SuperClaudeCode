@@ -1,6 +1,6 @@
 {
   "name": "superclaude-code",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "An integrated Claude Code workspace with in-session management, reusable agents, automation and evaluations.",
   "author": "Suman",
   "repository": {

@@ -54,6 +54,9 @@ The per-user installer verifies the release checksum and prepares the required
 runtimes. Installation requires neither a repository checkout nor manual npm setup
 or administrator access. Supported Node.js and Claude Code installations are reused;
 missing or outdated runtimes are obtained from their official distributions.
+Interrupted downloads are retried automatically, with native curl and PowerShell
+fallback paths. Partial files are discarded, and checksum verification completes
+before the installation is activated.
 
 ```powershell
 scc

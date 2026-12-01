@@ -6,6 +6,80 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fixture, project } from './helpers.mjs';
 
+async function downloadFixture(t, scenario) {
+  const f = await fixture(t);
+  const result = spawnSync(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-File',
+      path.join(project, 'test', 'fixtures', 'installer-download.ps1'),
+      '-Installer',
+      path.join(project, 'install.ps1'),
+      '-Directory',
+      f.root,
+      '-Scenario',
+      scenario,
+    ],
+    { encoding: 'utf8', timeout: 15000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
+}
+
+test(
+  'installer retries interrupted PowerShell downloads without reusing partial data',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const result = await downloadFixture(t, 'retry');
+    assert.equal(result.failure, null);
+    assert.equal(result.webCalls, 2);
+    assert.equal(result.curlCalls, 0);
+    assert.equal(result.pauses, 1);
+    assert.equal(result.content, 'complete');
+    assert.equal(result.partialRemains, false);
+  },
+);
+
+test(
+  'installer uses native curl and falls back cleanly when its connection is reset',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    for (const scenario of ['curl', 'fallback']) {
+      const result = await downloadFixture(t, scenario);
+      assert.equal(result.failure, null);
+      assert.equal(result.curlCalls, 1);
+      assert.equal(result.webCalls, scenario === 'curl' ? 0 : 1);
+      assert.equal(result.content, 'complete');
+      assert.equal(result.partialRemains, false);
+      assert.equal(result.preference, 'Stop');
+    }
+  },
+);
+
+test(
+  'failed or cancelled downloads leave existing files intact and clean partial files',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const exhausted = await downloadFixture(t, 'exhausted');
+    assert.match(exhausted.failure, /after 3 attempts/);
+    assert.equal(exhausted.curlCalls, 3);
+    assert.equal(exhausted.webCalls, 3);
+    assert.equal(exhausted.pauses, 2);
+    assert.equal(exhausted.content, 'previous');
+    assert.equal(exhausted.partialRemains, false);
+    const cancelled = await downloadFixture(t, 'cancel');
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.curlCalls, 1);
+    assert.equal(cancelled.webCalls, 0);
+    assert.equal(cancelled.pauses, 0);
+    assert.equal(cancelled.content, 'previous');
+    assert.equal(cancelled.partialRemains, false);
+  },
+);
+
 async function installerFixture(t) {
   const f = await fixture(t);
   const payload = path.join(f.root, 'payload');

@@ -22,7 +22,59 @@ function Get-Download([string]$Url, [string]$Destination) {
     if (-not $Url.StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Downloads must use HTTPS.'
     }
-    Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $partial = "$Destination.partial"
+    $lastError = ''
+    try {
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $methods = if ($curl) { @('curl', 'powershell') } else { @('powershell') }
+            foreach ($method in $methods) {
+                if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+                try {
+                    if ($method -eq 'curl') {
+                        $arguments = @(
+                            '--disable', '--fail', '--location', '--silent', '--show-error',
+                            '--proto', '=https', '--proto-redir', '=https', '--tlsv1.2',
+                            '--connect-timeout', '20', '--max-time', '300',
+                            '--user-agent', 'SuperClaudeCode-Installer',
+                            '--output', $partial, $Url
+                        )
+                        $preference = $ErrorActionPreference
+                        try {
+                            $ErrorActionPreference = 'Continue'
+                            $detail = (& $curl.Source @arguments 2>&1 | Out-String).Trim()
+                            $code = $LASTEXITCODE
+                        } finally { $ErrorActionPreference = $preference }
+                        if ($code -eq 130 -or $code -eq -1073741510) {
+                            throw [OperationCanceledException]::new('Download cancelled.')
+                        }
+                        if ($code -ne 0) { throw "curl exited with code ${code}: $detail" }
+                    } else {
+                        Invoke-WebRequest -Uri $Url -OutFile $partial -UseBasicParsing -TimeoutSec 120 -Headers @{
+                            'User-Agent' = 'SuperClaudeCode-Installer'
+                        } -ErrorAction Stop
+                    }
+                    if (-not (Test-Path -LiteralPath $partial -PathType Leaf) -or
+                        (Get-Item -LiteralPath $partial).Length -eq 0) {
+                        throw 'The download returned no data.'
+                    }
+                    Move-Item -LiteralPath $partial -Destination $Destination -Force
+                    return
+                } catch {
+                    if ($_.Exception -is [OperationCanceledException] -or
+                        $_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
+                    $lastError = $_.Exception.Message
+                }
+            }
+            if ($attempt -lt 3) {
+                Write-Host "  Download interrupted; retrying ($($attempt + 1)/3)..." -ForegroundColor Yellow
+                Start-Sleep -Seconds $attempt
+            }
+        }
+        throw "Could not download $Url after 3 attempts. Nothing was activated. Last error: $lastError"
+    } finally {
+        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+    }
 }
 
 function Assert-Checksum([string]$File, [string]$Expected) {
@@ -85,6 +137,7 @@ $temporary = Join-Path ([IO.Path]::GetTempPath()) ('superclaude-install-' + [gui
 [IO.Directory]::CreateDirectory($temporary) | Out-Null
 $root = [IO.Path]::GetFullPath($InstallRoot)
 $staging = $null
+$previousTls = [Net.ServicePointManager]::SecurityProtocol
 Write-Host @'
 
           ___________________
@@ -102,6 +155,9 @@ Write-Host @'
 '@ -ForegroundColor Cyan
 
 try {
+    if ([int]$previousTls -ne 0) {
+        [Net.ServicePointManager]::SecurityProtocol = $previousTls -bor [Net.SecurityProtocolType]::Tls12
+    }
     Show-Step 1 'Getting the verified release'
     if ($ArchivePath) {
         if (-not $ChecksumPath) { throw '-ArchivePath requires -ChecksumPath.' }
@@ -110,7 +166,9 @@ try {
     } else {
         $api = 'https://api.github.com/repos/sumanthewhiz/SuperClaudeCode/releases'
         $releaseUrl = if ($Version -eq 'latest') { "$api/latest" } else { "$api/tags/$Version" }
-        $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ 'User-Agent' = 'SuperClaudeCode-Installer' }
+        $releaseFile = Join-Path $temporary 'release-metadata.json'
+        Get-Download $releaseUrl $releaseFile
+        $release = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json
         $asset = @($release.assets | Where-Object { $_.name -eq 'SuperClaudeCode-windows.zip' })
         $checksum = @($release.assets | Where-Object { $_.name -eq 'SuperClaudeCode-windows.zip.sha256' })
         if ($asset.Count -ne 1 -or $checksum.Count -ne 1) { throw 'This release has no Windows installer bundle.' }
@@ -146,7 +204,9 @@ try {
     if (-not $node) {
         $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
         $nodeArch = if ($architecture -eq 'Arm64') { 'arm64' } elseif ($architecture -eq 'X64') { 'x64' } else { throw 'A 64-bit Windows system is required.' }
-        $releases = Invoke-RestMethod 'https://nodejs.org/dist/index.json'
+        $nodeIndex = Join-Path $temporary 'node-releases.json'
+        Get-Download 'https://nodejs.org/dist/index.json' $nodeIndex
+        $releases = [IO.File]::ReadAllText($nodeIndex) | ConvertFrom-Json
         $selected = $releases | Where-Object { $_.lts -and [int](($_.version -replace '^v', '').Split('.')[0]) -ge 22 } | Select-Object -First 1
         if (-not $selected) { throw 'No supported Node.js LTS version was found.' }
         $nodeName = "node-$($selected.version)-win-$nodeArch"
@@ -170,7 +230,9 @@ try {
             Write-Host '  Claude Code 2.1.333+ is required; install and sign in before starting a conversation.' -ForegroundColor Yellow
         } else {
             Write-Host '  Installing the latest Claude Code from its official distribution...' -ForegroundColor DarkCyan
-            $script = (Invoke-WebRequest 'https://claude.ai/install.ps1' -UseBasicParsing).Content
+            $bootstrapFile = Join-Path $temporary 'install-claude.ps1'
+            Get-Download 'https://claude.ai/install.ps1' $bootstrapFile
+            $script = [IO.File]::ReadAllText($bootstrapFile)
             & ([scriptblock]::Create($script)) latest
             $claude = Find-Claude
             if (-not $claude) {
@@ -218,6 +280,7 @@ exit $LASTEXITCODE
     Write-Host "`n  [=====] Installed SuperClaudeCode $($manifest.version)" -ForegroundColor Green
     Write-Host "  Type scc to start. Use scc auth login if Claude needs sign-in.`n"
 } finally {
+    [Net.ServicePointManager]::SecurityProtocol = $previousTls
     if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force }
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
 }
