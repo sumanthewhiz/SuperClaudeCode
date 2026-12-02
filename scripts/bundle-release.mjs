@@ -26,7 +26,7 @@ try {
     [npm, 'ci', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund'],
     { cwd: staging, stdio: 'inherit' },
   );
-  const application = path.join(staging, 'node_modules', 'superclaude-code');
+  const application = path.join(staging, 'node_modules', packed.name);
   await mkdir(application);
   execFileSync('tar.exe', [
     '-xzf',
@@ -44,7 +44,7 @@ try {
       {
         format: 1,
         version: packed.version,
-        entry: 'node_modules/superclaude-code/dist/cli.js',
+        entry: `node_modules/${packed.name}/dist/cli.js`,
       },
       null,
       2,

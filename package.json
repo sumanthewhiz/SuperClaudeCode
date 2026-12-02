@@ -1,6 +1,6 @@
 {
   "name": "superclaudecode",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "An integrated Claude Code workspace with in-session management, reusable agents, automation and evaluations.",
   "author": "Suman",
   "repository": {
@@ -11,7 +11,21 @@
   "bugs": {
     "url": "https://github.com/sumanthewhiz/SuperClaudeCode/issues"
   },
-  "private": true,
+  "keywords": [
+    "claude",
+    "claude-code",
+    "cli",
+    "ai",
+    "developer-tools",
+    "mcp",
+    "agents",
+    "session-management",
+    "automation"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -55,7 +69,8 @@
     "smoke:local": "node scripts/smoke-local.mjs",
     "package:check": "node scripts/check-package.mjs",
     "release:bundle": "npm run build && node scripts/bundle-release.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run check && npm run package:check"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.331",

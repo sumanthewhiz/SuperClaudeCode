@@ -38,6 +38,20 @@ Run in **Windows PowerShell** (no repository checkout, manual npm setup, or admi
 irm https://github.com/sumanthewhiz/SuperClaudeCode/releases/latest/download/install.ps1 | iex
 ```
 
+For developers who already have Node.js and Claude Code, the npm package name is
+`superclaudecode`; its commands remain `scc` and `superclaude`:
+
+```powershell
+npm install --global superclaudecode --omit=optional --registry=https://registry.npmjs.org/
+```
+
+The npm distribution includes the compiled CLI and Windows terminal host. npm
+manages its installation prefix and dependencies; the folder prompt applies only
+to the PowerShell installer. `--omit=optional` requests omission of unused SDK
+runtime packages, although npm versions can differ in how they handle global
+optional dependencies. SCC uses your separately installed/configured Claude Code,
+not the SDK's optional runtime.
+
 ### 2. Verify & Launch
 Open a **new** terminal window and run:
 
@@ -150,7 +164,8 @@ Older sessions without a configuration snapshot are initialized from their avail
 
 When it is ready, enter `/scc:restart`. The wrapper reopens the **same session ID**, with its saved conversation, name, workspace and execution configuration. It chooses the verified updated executable, including when an older installation is elsewhere on `PATH`. Restart refuses an unfinished or failed update rather than interrupting the current session. Without a pending update, it simply restarts the current runtime. Once Claude has restored the requested session, SCC confirms completion with its session ID and running version.
 
-This updates Claude Code itself. Re-run the one-command installer to update the SuperClaudeCode wrapper.
+This updates Claude Code itself. Re-run the one-command installer to update the SuperClaudeCode wrapper,
+or repeat the npm installation command when using the npm distribution.
 
 ### Session picker
 
@@ -202,3 +217,34 @@ scc sessions forget 12ab34cd
 ```
 
 IDs may be full UUIDs or unambiguous prefixes of at least four characters. The picker and listings include native Claude sessions, not just those started through SCC. `forget` clears SCC's saved execution settings only; it does not delete the native conversation or hide it from the shared catalog. Use the picker's confirmed deletion when the conversation itself should be removed.
+
+---
+
+## Publishing (maintainers)
+
+The npm release target is the public package `superclaudecode`. The `npm package`
+[GitHub Actions workflow](.github/workflows/publish-npm.yml) builds on Windows so
+the distribution includes the ConPTY host, runs the checks and verifies a clean
+global installation. Its default run **does not publish**; it produces the
+`superclaudecode-npm` artifact for review.
+
+For the first publication, download and extract that artifact, authenticate as
+`sumanthewhiz` on a machine that can reach the public npm registry, then publish
+the exact reviewed tarball. Complete npm's browser sign-in and 2FA prompts locally:
+
+```powershell
+npm login --registry=https://registry.npmjs.org/
+npm whoami --registry=https://registry.npmjs.org/
+npm publish .\superclaudecode-0.2.6.tgz --access public --registry=https://registry.npmjs.org/
+```
+
+After the package exists, configure its npm **Trusted Publisher** as GitHub user
+`sumanthewhiz`, repository `SuperClaudeCode`, workflow `publish-npm.yml`, with direct
+`npm publish` allowed. Subsequent workflow runs with **publish** selected use OIDC
+and provenance rather than a stored npm token. Publishing is restricted to `main`.
+Each release needs a new package version; npm versions cannot be overwritten.
+
+The `publishConfig` registry prevents accidentally publishing to a configured
+private registry. Never commit npm credentials. See the
+[npm trusted-publishing guide](https://docs.npmjs.com/trusted-publishers/) and
+[architecture document](ARCHITECTURE.md) for additional details.

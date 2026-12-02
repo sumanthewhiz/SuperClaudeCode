@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const metadata = JSON.parse(await readFile(path.join(project, 'package.json'), 'utf8'));
-assert.equal(metadata.name, 'superclaude-code');
+assert.equal(metadata.name, 'superclaudecode');
+assert.notEqual(metadata.private, true, 'A private package cannot be published to npm.');
+assert.equal(metadata.publishConfig.registry, 'https://registry.npmjs.org/');
+assert.equal(metadata.publishConfig.access, 'public');
 assert.equal(metadata.license, 'MIT');
 assert.deepEqual(Object.keys(metadata.bin).sort(), ['scc', 'superclaude']);
 const npm =
@@ -44,7 +47,7 @@ const required = [
   'THIRD_PARTY_NOTICES.md',
   'dist/THIRD_PARTY_LICENSES.txt',
 ];
-if (process.platform === 'win32') {
+{
   const terminal = JSON.parse(
     await readFile(path.join(project, 'dist', 'terminal-host.json'), 'utf8'),
   );

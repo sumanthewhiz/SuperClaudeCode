@@ -228,8 +228,12 @@ try {
     [IO.Directory]::CreateDirectory($root) | Out-Null
     Expand-SafeZip $archiveFile $staging
     $manifest = [IO.File]::ReadAllText((Join-Path $staging 'release.json')) | ConvertFrom-Json
+    $knownEntries = @(
+        'node_modules/superclaudecode/dist/cli.js',
+        'node_modules/superclaude-code/dist/cli.js'
+    )
     if ($manifest.format -ne 1 -or $manifest.version -notmatch '^\d+\.\d+\.\d+$' -or
-        $manifest.entry -ne 'node_modules/superclaude-code/dist/cli.js') {
+        $manifest.entry -notin $knownEntries) {
         throw 'Release manifest is invalid.'
     }
     $versions = Join-Path $root 'versions'

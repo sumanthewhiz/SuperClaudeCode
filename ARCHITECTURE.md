@@ -519,7 +519,7 @@ INSTALL_ROOT\
     VERSION-DIGEST\
       release.json
       node_modules\
-        superclaude-code\
+        superclaudecode\
           dist\
           plugins\
           native\

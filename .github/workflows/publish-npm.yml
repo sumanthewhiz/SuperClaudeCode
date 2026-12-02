@@ -1,0 +1,93 @@
+name: npm package
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to npm using the configured trusted publisher
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-package
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+      - name: Install build dependencies without an extra Claude runtime
+        run: |
+          npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .\node_modules\esbuild\install.js
+      - name: Build and verify
+        run: |
+          npm run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run package:check
+      - name: Pack the verified Windows-capable distribution
+        id: pack
+        run: |
+          $packed = npm pack --ignore-scripts --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "filename=$($packed[0].filename)" >> $env:GITHUB_OUTPUT
+          "version=$($packed[0].version)" >> $env:GITHUB_OUTPUT
+      - name: Verify clean global installation
+        env:
+          PACKAGE_FILE: ${{ steps.pack.outputs.filename }}
+          PACKAGE_VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'superclaudecode-npm-check'
+          npm install --global --prefix $prefix --omit=optional --ignore-scripts --no-audit --no-fund ".\$env:PACKAGE_FILE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & (Join-Path $prefix 'scc.cmd') --version
+          if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne $env:PACKAGE_VERSION) {
+            throw 'The packaged CLI failed its clean installation check.'
+          }
+      - name: Check public npm name ownership
+        run: |
+          $response = Invoke-WebRequest 'https://registry.npmjs.org/superclaudecode' -SkipHttpErrorCheck
+          if ($response.StatusCode -eq 404) {
+            Write-Output 'superclaudecode is not currently published.'
+          } elseif ($response.StatusCode -eq 200) {
+            $package = $response.Content | ConvertFrom-Json
+            if ('sumanthewhiz' -notin $package.maintainers.name) {
+              throw 'The npm name is already owned by another account.'
+            }
+            Write-Output "Existing npm package: $($package.'dist-tags'.latest); sumanthewhiz is a maintainer."
+          } else {
+            throw "Could not verify the public npm name (HTTP $($response.StatusCode))."
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: superclaudecode-npm
+          path: ${{ steps.pack.outputs.filename }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish the reviewed artifact
+        if: ${{ inputs.publish }}
+        env:
+          PACKAGE_FILE: ${{ steps.pack.outputs.filename }}
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'npm publication must run from main.'
+          }
+          npm publish ".\$env:PACKAGE_FILE" --access public --registry=https://registry.npmjs.org/

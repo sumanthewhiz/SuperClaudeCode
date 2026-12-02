@@ -83,10 +83,10 @@ test(
   },
 );
 
-async function installerFixture(t) {
+async function installerFixture(t, packageName = 'superclaudecode') {
   const f = await fixture(t);
   const payload = path.join(f.root, 'payload');
-  const entry = path.join(payload, 'node_modules', 'superclaude-code', 'dist', 'cli.js');
+  const entry = path.join(payload, 'node_modules', packageName, 'dist', 'cli.js');
   await mkdir(path.dirname(entry), { recursive: true });
   await writeFile(entry, 'process.stdout.write("0.2.1\\n");\n');
   await writeFile(
@@ -94,7 +94,7 @@ async function installerFixture(t) {
     JSON.stringify({
       format: 1,
       version: '0.2.1',
-      entry: 'node_modules/superclaude-code/dist/cli.js',
+      entry: `node_modules/${packageName}/dist/cli.js`,
     }),
   );
   const archive = path.join(f.root, 'release.zip');
@@ -304,6 +304,25 @@ test(
     assert.doesNotMatch(result.stdout, /Getting the verified release/);
     await assert.rejects(access(run.defaultRoot), { code: 'ENOENT' });
     assert.deepEqual(await readdir(run.temporary), []);
+  },
+);
+
+test(
+  'installer still accepts the previous package layout without accepting arbitrary entry paths',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await installerFixture(t, 'superclaude-code');
+    assert.equal(f.install().status, 0);
+    const previous = await readFile(path.join(f.installRoot, 'current.json'), 'utf8');
+    const manifestFile = path.join(f.root, 'payload', 'release.json');
+    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+    manifest.entry = 'node_modules/other-package/dist/cli.js';
+    await writeFile(manifestFile, JSON.stringify(manifest));
+    await f.pack();
+    const rejected = f.install();
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /Release manifest is invalid/);
+    assert.equal(await readFile(path.join(f.installRoot, 'current.json'), 'utf8'), previous);
   },
 );
 
