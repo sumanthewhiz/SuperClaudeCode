@@ -142,6 +142,47 @@ async function installerFixture(t, packageName = 'superclaudecode') {
   return { ...f, archive, checksum, installRoot, install, pack, entry };
 }
 
+test(
+  'installer selects one Node executable when multiple installations are on PATH',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const result = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        String.raw`$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:SCC_INSTALLER_PATH, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+$definition = $ast.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Find-Node'
+}, $true)
+. ([scriptblock]::Create($definition.Extent.Text))
+function Get-Command {
+  [pscustomobject]@{ Source = $env:SCC_NODE }
+  [pscustomobject]@{ Source = 'Z:\\missing-node.exe' }
+}
+Find-Node`,
+      ],
+      {
+        env: {
+          ...process.env,
+          SCC_INSTALLER_PATH: path.join(project, 'install.ps1'),
+          SCC_NODE: process.execPath,
+        },
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), process.execPath);
+  },
+);
+
 async function promptedInstaller(f, inline = false) {
   const profile = path.join(f.root, 'isolated profile');
   const temporary = path.join(f.root, 'installer temporary');

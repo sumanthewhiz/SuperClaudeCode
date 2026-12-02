@@ -148,7 +148,7 @@ function Expand-SafeZip([string]$File, [string]$Destination) {
 }
 
 function Find-Node {
-    $command = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
+    $command = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) {
         $value = & $command.Source --version
         if ($LASTEXITCODE -eq 0 -and $value -match '^v(\d+)\.(\d+)\.') {

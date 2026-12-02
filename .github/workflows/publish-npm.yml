@@ -33,6 +33,20 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
+      - name: Check public npm name ownership
+        run: |
+          $response = Invoke-WebRequest 'https://registry.npmjs.org/superclaudecode' -SkipHttpErrorCheck
+          if ($response.StatusCode -eq 404) {
+            Write-Output 'superclaudecode is not currently published.'
+          } elseif ($response.StatusCode -eq 200) {
+            $package = $response.Content | ConvertFrom-Json
+            if ('sumanthewhiz' -notin $package.maintainers.name) {
+              throw 'The npm name is already owned by another account.'
+            }
+            Write-Output "Existing npm package: $($package.'dist-tags'.latest); sumanthewhiz is a maintainer."
+          } else {
+            throw "Could not verify the public npm name (HTTP $($response.StatusCode))."
+          }
       - name: Install build dependencies without an extra Claude runtime
         run: |
           npm ci --omit=optional --ignore-scripts --no-audit --no-fund
@@ -61,20 +75,6 @@ jobs:
           $version = & (Join-Path $prefix 'scc.cmd') --version
           if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne $env:PACKAGE_VERSION) {
             throw 'The packaged CLI failed its clean installation check.'
-          }
-      - name: Check public npm name ownership
-        run: |
-          $response = Invoke-WebRequest 'https://registry.npmjs.org/superclaudecode' -SkipHttpErrorCheck
-          if ($response.StatusCode -eq 404) {
-            Write-Output 'superclaudecode is not currently published.'
-          } elseif ($response.StatusCode -eq 200) {
-            $package = $response.Content | ConvertFrom-Json
-            if ('sumanthewhiz' -notin $package.maintainers.name) {
-              throw 'The npm name is already owned by another account.'
-            }
-            Write-Output "Existing npm package: $($package.'dist-tags'.latest); sumanthewhiz is a maintainer."
-          } else {
-            throw "Could not verify the public npm name (HTTP $($response.StatusCode))."
           }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

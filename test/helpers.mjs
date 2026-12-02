@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ export const cli = path.join(project, 'dist', 'cli.js');
 export const fakeClaude = path.join(project, 'test', 'fixtures', 'fake-claude.mjs');
 
 export async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'superclaude-test-'));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'superclaude-test-')));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   const cwd = path.join(root, 'workspace with spaces & symbols');
   await mkdir(cwd);
